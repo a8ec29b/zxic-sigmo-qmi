@@ -130,6 +130,16 @@ class UIMTest(unittest.TestCase):
         self.assertEqual(decode_response(closed)[2][2], b'\0\0\0\0')
         self.assertEqual(at.commands[-1], 'AT+CCHC=1')
 
+    def test_channel_open_error_logs_code_without_card_data(self):
+        class FailingAT(FakeAT):
+            def at(self, command):
+                raise RuntimeError('AT+CCHO="A000"\r\n+CME ERROR: 15')
+        with self.assertLogs(level='WARNING') as logs:
+            response = translate(request(0x42, [(1, b'\x01'), (0x10, b'\x02\xa0\x00')]), UIM(FailingAT()))
+        self.assertEqual(decode_response(response)[2][2], struct.pack('<HH', 1, 3))
+        self.assertIn('CME 15', logs.output[0])
+        self.assertNotIn('A000', logs.output[0])
+
     def test_failed_apdu_is_not_retried(self):
         class FailingAT(FakeAT):
             def at(self, command):

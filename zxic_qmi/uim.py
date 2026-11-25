@@ -1,5 +1,6 @@
 """QMI UIM logical-channel operations backed by the modem's AT interface."""
 import hashlib
+import logging
 import re
 import struct
 import threading
@@ -280,7 +281,12 @@ class UIM:
         aid = _length8(tlvs[0x10])
         if not aid or len(aid) > 32:
             raise Malformed()
-        response = self.at.at('AT+CCHO="' + aid.hex().upper() + '"')
+        try:
+            response = self.at.at('AT+CCHO="' + aid.hex().upper() + '"')
+        except RuntimeError as error:
+            match = re.search(r'\+CME ERROR:\s*(\d+)', str(error))
+            logging.warning('AT+CCHO failed: %s', f'CME {match.group(1)}' if match else 'transport or unspecified error')
+            raise
         match = re.search(r'(?:^|\n)\s*(?:\+CCHO:\s*)?(\d+)\s*\r?\n', response)
         if not match:
             raise RuntimeError('AT+CCHO returned no channel')
