@@ -15,7 +15,9 @@ usb.libusb_close.argtypes = [ptr]; usb.libusb_exit.argtypes = [ptr]
 usb.libusb_bulk_transfer.argtypes = [ptr,c.c_ubyte,ptr,c.c_int,c.POINTER(c.c_int),c.c_uint]
 
 class USBAT:
-    def __init__(self, device): self.path=pathlib.Path('/sys/bus/usb/devices')/device; self.ctx=ptr(); self.handle=ptr(); self.channel=0; self.lock=threading.Lock(); self.port=3 if (self.path/'idProduct').read_text().strip() == '0536' else 4
+    def __init__(self, device):
+        self.path=pathlib.Path('/sys/bus/usb/devices')/device; self.ctx=ptr(); self.handle=ptr(); self.channel=0; self.lock=threading.Lock(); self.port=3 if (self.path/'idProduct').read_text().strip() == '0536' else 4
+        self.atr=None; self.lines=b''; self.atr_mode=None; self.monitor_stop=threading.Event(); self.monitor=None
     def __enter__(self):
         if usb.libusb_init(c.byref(self.ctx)) != 0: raise RuntimeError('无法初始化 USB')
         bus=int((self.path/'busnum').read_text()); address=int((self.path/'devnum').read_text())
@@ -36,6 +38,10 @@ class USBAT:
             self.__exit__(None,None,None); raise
     def __exit__(self,*args):
         try:
+            if self.monitor:
+                self.monitor_stop.set(); self.monitor.join()
+            if self.atr_mode == 0:
+                self.at('AT+ZCARDATR=0')
             if self.channel: self.at('AT+CCHC='+str(self.channel))
         finally:
             usb.libusb_release_interface(self.handle,self.port); usb.libusb_close(self.handle); usb.libusb_exit(self.ctx)
@@ -43,7 +49,31 @@ class USBAT:
         buf=c.create_string_buffer(4096); n=c.c_int()
         rc=usb.libusb_bulk_transfer(self.handle,self.port|0x80,buf,len(buf),c.byref(n),timeout)
         if rc not in (0,-7): raise RuntimeError('USB 读取失败：'+str(rc))
-        return buf.raw[:n.value]
+        data=buf.raw[:n.value]
+        self._observe(data)
+        return data
+    def _observe(self,data):
+        self.lines+=data
+        while b'\n' in self.lines:
+            line,self.lines=self.lines.split(b'\n',1)
+            match=re.fullmatch(rb'\s*\+ZCARDATR:\s*"([0-9a-fA-F]+)"\s*',line)
+            if match and len(match.group(1))%2 == 0:
+                atr=bytes.fromhex(match.group(1).decode())
+                if 2 <= len(atr) <= 33 and atr[0] in (0x3B,0x3F):
+                    self.atr=atr
+                    print('已收到 SIM ATR 通知。',flush=True)
+    def start_atr_notifications(self):
+        response=self.at('AT+ZCARDATR?')
+        match=re.search(r'\+ZCARDATR:\s*([01])',response)
+        if not match: raise RuntimeError('invalid ZCARDATR response')
+        self.atr_mode=int(match.group(1))
+        if self.atr_mode == 0: self.at('AT+ZCARDATR=1')
+        self.monitor=threading.Thread(target=self._monitor_atr,daemon=True)
+        self.monitor.start()
+    def _monitor_atr(self):
+        while not self.monitor_stop.wait(0.05):
+            with self.lock:
+                self.read(200)
     def at(self,command):
         with self.lock:
             return self._at(command)

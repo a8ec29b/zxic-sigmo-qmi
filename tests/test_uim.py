@@ -1,8 +1,11 @@
 import struct
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
 
 from zxic_qmi.qmux import Request, translate
 from zxic_qmi.uim import UIM
+from zxic_qmi.usb_at import USBAT
 
 
 def request(message, tlvs, transaction=0x1234):
@@ -27,6 +30,7 @@ def decode_response(frame):
 class FakeAT:
     def __init__(self):
         self.commands = []
+        self.atr = None
 
     def at(self, command):
         self.commands.append(command)
@@ -40,6 +44,21 @@ class FakeAT:
 
 
 class UIMTest(unittest.TestCase):
+    def test_atr_notification_and_qmi_response(self):
+        at = FakeAT()
+        uim = UIM(at)
+        frame = request(0x41, [(1, b'\x01')])
+        self.assertEqual(decode_response(translate(frame, uim))[2][2], struct.pack('<HH', 1, 94))
+        observer = object.__new__(USBAT)
+        observer.lines, observer.atr = b'', None
+        observer._observe(b'\r\n+ZCARDATR: "3B80')
+        self.assertIsNone(observer.atr)
+        with redirect_stdout(StringIO()):
+            observer._observe(b'812F82AC"\r\n')
+        at.atr = observer.atr
+        response = decode_response(translate(frame, uim))[2]
+        self.assertEqual(response[0x10], b'\x06\x3b\x80\x81\x2f\x82\xac')
+
     def test_ef_dir_attributes_and_record(self):
         class DirectoryAT(FakeAT):
             def at(self, command):

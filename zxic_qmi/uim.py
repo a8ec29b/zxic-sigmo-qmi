@@ -59,6 +59,11 @@ class UIM:
                 return self.card_status()
             if message == 0x47:
                 return self.slot_status()
+            if message == 0x41:
+                atr = self.at.atr
+                if _one(tlvs[0x01]) != 1 or not atr:
+                    raise Unsupported()
+                return [(0x10, bytes([len(atr)]) + atr)]
             if message == 0x20:
                 return self.read_transparent(tlvs)
             if message == 0x21:
@@ -91,6 +96,7 @@ class UIM:
             result = self.at.at('AT+CPIN?')
         except RuntimeError as error:
             if re.search(r'\+CME ERROR:\s*10(?:\D|$)', str(error)):
+                self.at.atr = None
                 return None
             raise
         match = re.search(r'\+CPIN:\s*([^\r\n]+)', result)

@@ -6,8 +6,8 @@ from zxic_qmi.qmux import translate
 from test_uim import decode_response
 
 
-def dms_request(message):
-    body = struct.pack('<BHHH', 0, 1, message, 0)
+def dms_request(message, tlvs=b''):
+    body = struct.pack('<BHHH', 0, 1, message, len(tlvs)) + tlvs
     return struct.pack('<BHBBB', 1, len(body) + 5, 0, 2, 1) + body
 
 
@@ -43,6 +43,17 @@ class DMSTest(unittest.TestCase):
         at = FakeAT('\r\n+CFUN: 7\r\n\r\nOK\r\n')
         values = decode_response(translate(dms_request(0x2D), None, DMS(at)))[2]
         self.assertEqual(values[2], struct.pack('<HH', 1, 94))
+
+    def test_set_operating_modes(self):
+        for qmi_mode, cfun_mode in ((0, 1), (1, 4), (3, 0)):
+            at = FakeAT('\r\nOK\r\n')
+            values = decode_response(translate(dms_request(0x2E, b'\x01\x01\x00' + bytes([qmi_mode])), None, DMS(at)))[2]
+            self.assertEqual(values[2], b'\0\0\0\0')
+            self.assertEqual(at.commands, [f'AT+CFUN={cfun_mode}'])
+        at = FakeAT('\r\nOK\r\n')
+        values = decode_response(translate(dms_request(0x2E, b'\x01\x01\x00\x02'), None, DMS(at)))[2]
+        self.assertEqual(values[2], struct.pack('<HH', 1, 94))
+        self.assertEqual(at.commands, [])
 
 
 if __name__ == '__main__':

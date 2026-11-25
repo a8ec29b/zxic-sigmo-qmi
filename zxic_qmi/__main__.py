@@ -17,6 +17,7 @@ def main():
     args = parser.parse_args()
     signal.signal(signal.SIGTERM, lambda *_: raise_exit())
     with USBAT(args.device) as at:
+        at.start_atr_notifications()
         uim, dms, control, nas = UIM(at), DMS(at), Control(), NAS(at)
         try:
             with open(args.bridge, 'r+b', buffering=0) as bridge:

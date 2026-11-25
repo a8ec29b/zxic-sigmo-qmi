@@ -2,7 +2,7 @@
 import re
 import struct
 
-from .uim import Unsupported
+from .uim import Unsupported, _one
 
 
 class DMS:
@@ -38,9 +38,18 @@ class DMS:
             match = re.search(r'\+CFUN:\s*(\d+)', response)
             if not match:
                 raise RuntimeError('missing AT operating mode')
-            modes = {0: 1, 1: 0, 4: 1}
+            modes = {0: 3, 1: 0, 4: 1}
             mode = modes.get(int(match.group(1)))
             if mode is None:
                 raise Unsupported()
             return [(0x01, bytes([mode]))]
+        if message == 0x2E:
+            modes = {0: 1, 1: 4, 3: 0}
+            mode = _one(tlvs[0x01])
+            if mode not in modes:
+                raise Unsupported()
+            if mode == 3:
+                self.at.atr = None
+            self.at.at(f'AT+CFUN={modes[mode]}')
+            return []
         raise Unsupported()
