@@ -1,5 +1,6 @@
 """QMI DMS identity and operating-mode queries backed by AT."""
 import re
+import struct
 
 from .uim import Unsupported
 
@@ -16,6 +17,13 @@ class DMS:
         self.at = at
 
     def request(self, message, tlvs):
+        if message == 0x20:
+            response = self.at.at('AT+CEREG=?')
+            if '+CEREG:' not in response:
+                raise Unsupported()
+            # The AT interface does not report QMI's maximum-rate fields.
+            core = struct.pack('<IIBBBB', 0, 0, 2, 2, 1, 8)
+            return [(0x01, core)]
         if message in self._identity:
             command, prefix, tag = self._identity[message]
             response = self.at.at(command)
