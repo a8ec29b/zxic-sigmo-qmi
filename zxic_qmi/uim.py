@@ -40,6 +40,10 @@ class UIM:
 
     def request(self, message, tlvs):
         with self.lock:
+            if message == 0x34:
+                return self.authenticate(tlvs)
+            if message not in (0x42, 0x3F, 0x3B):
+                raise Unsupported()
             if _one(tlvs[0x01]) != 1:
                 raise Unsupported()
             if message == 0x42:
@@ -57,7 +61,7 @@ class UIM:
         if not aid or len(aid) > 32:
             raise Malformed()
         response = self.at.at('AT+CCHO="' + aid.hex().upper() + '"')
-        match = re.search(r'(?:^|\n)\s*(\d+)\s*\r?\n', response)
+        match = re.search(r'(?:^|\n)\s*(?:\+CCHO:\s*)?(\d+)\s*\r?\n', response)
         if not match:
             raise RuntimeError('AT+CCHO returned no channel')
         channel = int(match.group(1))
@@ -104,3 +108,30 @@ class UIM:
         if not 2 <= len(response) <= 1024:
             raise RuntimeError('invalid ZSIM response length')
         return [(0x10, struct.pack('<H', len(response)) + response)]
+
+    def authenticate(self, tlvs):
+        session = tlvs[0x01]
+        if len(session) < 2 or session[1] != len(session) - 2:
+            raise Malformed()
+        if session[0] not in (0, 4, 6):
+            raise Unsupported()
+        aid = session[2:] or bytes.fromhex('A0000000871002')
+        auth = tlvs[0x02]
+        if len(auth) != 37 or auth[0] not in (3, 11) or auth[1:3] != b'\x22\x00' or auth[3] != 16 or auth[20] != 16:
+            raise Unsupported()
+        channel = self.open({0x10: bytes([len(aid)]) + aid})[0][1][0]
+        try:
+            command = b'\x00\x88\x00\x81\x22' + auth[3:] + b'\x00'
+            response = self.send({0x10: bytes([channel]), 0x02: struct.pack('<H', len(command)) + command})[0][1][2:]
+            data = response[:-2]
+            for _ in range(16):
+                if response[-2] not in (0x61, 0x9F):
+                    break
+                command = bytes([0, 0xC0, 0, 0, response[-1]])
+                response = self.send({0x10: bytes([channel]), 0x02: struct.pack('<H', len(command)) + command})[0][1][2:]
+                data += response[:-2]
+            if response[-2:] != b'\x90\x00':
+                return [(0x10, response[-2:])]
+            return [(0x11, struct.pack('<H', len(data)) + data)]
+        finally:
+            self.close({0x11: bytes([channel])})

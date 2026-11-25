@@ -87,6 +87,10 @@ class UIMTest(unittest.TestCase):
         self.assertEqual(decode_response(result)[2][2], struct.pack('<HH', 1, 94))
         self.assertEqual(at.commands, [])
 
+    def test_unimplemented_slot_status_reports_not_supported(self):
+        result = translate(request(0x47, []), UIM(FakeAT()))
+        self.assertEqual(decode_response(result)[2][2], struct.pack('<HH', 1, 94))
+
     def test_qmux_rejects_truncated_tlv(self):
         frame = request(0x42, [(1, b'\x01')])
         broken = frame[:-1]
@@ -96,3 +100,21 @@ class UIMTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+class AuthenticateTest(unittest.TestCase):
+    def test_authentication_get_response_and_status(self):
+        class AuthAT(FakeAT):
+            def at(self, command):
+                if command.startswith('AT+ZSIM='):
+                    self.commands.append(command)
+                    if command.startswith('AT+ZSIM=80,0188'):
+                        return '\r\n+ZSIM: 4,"6104",0\r\n\r\nOK\r\n'
+                    return '\r\n+ZSIM: 12,"DC00AABB9000",0\r\n\r\nOK\r\n'
+                return super().at(command)
+        at = AuthAT()
+        auth = b'\x03\x22\x00\x10' + bytes(range(16)) + b'\x10' + bytes(range(16))
+        result = translate(request(0x34, [(1, b'\x00\x00'), (2, auth)]), UIM(at))
+        values = decode_response(result)[2]
+        self.assertEqual(values[0x11], b'\x04\x00\xDC\x00\xAA\xBB')
+        self.assertEqual(at.commands[-1], 'AT+CCHC=1')
+        self.assertIn('AT+ZSIM=10,01C0000004,0', at.commands)
