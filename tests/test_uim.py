@@ -87,9 +87,41 @@ class UIMTest(unittest.TestCase):
         self.assertEqual(decode_response(result)[2][2], struct.pack('<HH', 1, 94))
         self.assertEqual(at.commands, [])
 
-    def test_unimplemented_slot_status_reports_not_supported(self):
-        result = translate(request(0x47, []), UIM(FakeAT()))
-        self.assertEqual(decode_response(result)[2][2], struct.pack('<HH', 1, 94))
+    def test_card_and_slot_status_and_iccid_use_observed_values(self):
+        class CardAT(FakeAT):
+            def at(self, command):
+                self.commands.append(command)
+                if command == 'AT+CPIN?':
+                    return '+CPIN: READY\r\nOK\r\n'
+                if command == 'AT+CRSM=192,12032,0,0,15':
+                    return '+CRSM: 144,0,"620782054221002601"\r\nOK\r\n'
+                if command == 'AT+CRSM=178,12032,1,4,38':
+                    return '+CRSM: 144,0,"61094F07A0000000871002FFFFFFFF"\r\nOK\r\n'
+                if command == 'AT+CRSM=176,12258,0,0,10':
+                    return '+CRSM: 144,0,"01020304050607080910"\r\nOK\r\n'
+                raise RuntimeError('unexpected command')
+        at = CardAT()
+        uim = UIM(at)
+        card = decode_response(translate(request(0x2F, []), uim))[2][0x10]
+        self.assertEqual(card[:9], b'\x00\x00' + b'\xff\xff' * 3 + b'\x01')
+        self.assertEqual(card[9:15], b'\x01\x00\x00\x00\x00\x01')
+        self.assertEqual(card[15:22], b'\x02\x07\x00\x00\x00\x00\x07')
+        self.assertEqual(card[-7:], b'\x00' * 7)
+        slot = decode_response(translate(request(0x47, []), uim))[2][0x10]
+        self.assertEqual(slot, b'\x01' + struct.pack('<IIBB', 2, 1, 1, 0))
+        values = decode_response(translate(request(0x20, [(1, b'\x00\x00'), (2, b'\xe2\x2f\x02\x00\x3f'), (3, b'\x00\x00\x0a\x00')]), uim))[2]
+        self.assertEqual(values[0x10], b'\x90\x00')
+        self.assertEqual(values[0x11], b'\x0a\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x10')
+
+    def test_absent_card_does_not_claim_an_application(self):
+        class AbsentAT(FakeAT):
+            def at(self, command):
+                raise RuntimeError('设备命令失败：+CME ERROR: 10')
+        uim = UIM(AbsentAT())
+        card = decode_response(translate(request(0x2F, []), uim))[2][0x10]
+        self.assertEqual(card, b'\xff\xff' * 4 + b'\x01\x00\x00\x00\x00\x00\x00')
+        slot = decode_response(translate(request(0x47, []), uim))[2][0x10]
+        self.assertEqual(slot, b'\x01' + struct.pack('<IIBB', 1, 1, 1, 0))
 
     def test_qmux_rejects_truncated_tlv(self):
         frame = request(0x42, [(1, b'\x01')])

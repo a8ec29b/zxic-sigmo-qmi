@@ -31,6 +31,15 @@ def _length16(value):
     return value[2:]
 
 
+def _ber_items(data):
+    while data and data[0] != 0xFF:
+        if len(data) < 2 or data[1] & 0x80 or len(data) < 2 + data[1]:
+            raise RuntimeError('invalid SIM TLV')
+        tag, length = data[:2]
+        yield tag, data[2:2 + length]
+        data = data[2 + length:]
+
+
 class UIM:
     def __init__(self, at):
         self.at = at
@@ -45,6 +54,12 @@ class UIM:
 
     def request(self, message, tlvs):
         with self.lock:
+            if message == 0x2F:
+                return self.card_status()
+            if message == 0x47:
+                return self.slot_status()
+            if message == 0x20:
+                return self.read_transparent(tlvs)
             if message == 0x34:
                 return self.authenticate(tlvs)
             if message not in (0x42, 0x3F, 0x3B):
@@ -58,6 +73,76 @@ class UIM:
             if message == 0x3B:
                 return self.send(tlvs)
             raise Unsupported()
+
+    def crsm(self, command, file_id, p1, p2, p3):
+        result = self.at.at(f'AT+CRSM={command},{file_id},{p1},{p2},{p3}')
+        match = re.search(r'\+CRSM:\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*"?([0-9a-fA-F]+)"?)?', result)
+        if not match:
+            raise RuntimeError('invalid CRSM response')
+        return bytes([int(match.group(1)), int(match.group(2))]), bytes.fromhex(match.group(3) or '')
+
+    def pin_state(self):
+        try:
+            result = self.at.at('AT+CPIN?')
+        except RuntimeError as error:
+            if re.search(r'\+CME ERROR:\s*10(?:\D|$)', str(error)):
+                return None
+            raise
+        match = re.search(r'\+CPIN:\s*([^\r\n]+)', result)
+        states = {'READY': 7, 'SIM PIN': 2, 'SIM PUK': 3}
+        if not match or match.group(1).strip() not in states:
+            raise RuntimeError('unknown CPIN state')
+        return states[match.group(1).strip()]
+
+    def card_status(self):
+        state = self.pin_state()
+        indexes = b'\xff\xff' * 4
+        if state is None:
+            return [(0x10, indexes + b'\x01\x00\x00\x00\x00\x00\x00')]
+        sw, fcp = self.crsm(192, 0x2F00, 0, 0, 15)
+        if sw != b'\x90\x00':
+            raise RuntimeError('cannot read EF.DIR attributes')
+        outer = dict(_ber_items(fcp))
+        descriptor = dict(_ber_items(outer[0x62]))[0x82]
+        if len(descriptor) < 5 or descriptor[0] & 7 != 2:
+            raise RuntimeError('unexpected EF.DIR structure')
+        size, count = int.from_bytes(descriptor[2:4], 'big'), descriptor[4]
+        apps = []
+        for record in range(1, count + 1):
+            sw, data = self.crsm(178, 0x2F00, record, 4, size)
+            if sw != b'\x90\x00':
+                raise RuntimeError('cannot read EF.DIR record')
+            for tag, template in _ber_items(data):
+                if tag != 0x61:
+                    continue
+                aid = dict(_ber_items(template)).get(0x4F, b'')
+                if aid.startswith(bytes.fromhex('A0000000871002')):
+                    apps.append(aid)
+        if len(apps) == 1:
+            indexes = b'\x00\x00' + indexes[2:]
+        card = b'\x01\x00\x00\x00\x00' + bytes([len(apps)])
+        for aid in apps:
+            card += bytes([2, state, 0, 0, 0, 0, len(aid)]) + aid + b'\x00' * 7
+        return [(0x10, indexes + b'\x01' + card)]
+
+    def slot_status(self):
+        state = self.pin_state()
+        physical = 1 if state is None else 2
+        return [(0x10, b'\x01' + struct.pack('<IIBB', physical, 1, 1, 0))]
+
+    def read_transparent(self, tlvs):
+        if tlvs[0x01] not in (b'\x00\x00', b'\x04\x00', b'\x06\x00') or tlvs[0x02] != b'\xe2\x2f\x02\x00\x3f' or 0x11 in tlvs:
+            raise Unsupported()
+        if len(tlvs[0x03]) != 4:
+            raise Malformed()
+        offset, length = struct.unpack('<HH', tlvs[0x03])
+        if offset > 0x7fff or not 1 <= length <= 255:
+            raise Unsupported()
+        sw, data = self.crsm(176, 0x2FE2, offset >> 8, offset & 255, length)
+        values = [(0x10, sw)]
+        if sw == b'\x90\x00':
+            values.append((0x11, struct.pack('<H', len(data)) + data))
+        return values
 
     def open(self, tlvs):
         if 0x10 not in tlvs or 0x11 in tlvs:
