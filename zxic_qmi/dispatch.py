@@ -1,0 +1,68 @@
+"""Keep a card's segmented eUICC response together across QMI requests."""
+import struct
+import time
+
+from .qmux import Request, translate
+
+
+class Dispatcher:
+    def __init__(self, uim, dms, control, nas, clock=time.monotonic):
+        self.uim, self.dms, self.control, self.nas = uim, dms, control, nas
+        self.clock = clock
+        self.queue = []
+        self.pending = None
+        self.deadline = None
+
+    def submit(self, frame):
+        self.queue.append((frame, Request.parse(frame)))
+        return self.drain()
+
+    def timeout(self):
+        if self.pending is None:
+            return None
+        return max(0, self.deadline - self.clock())
+
+    def drain(self):
+        replies = []
+        if self.pending is not None and self.timeout() == 0:
+            self.pending, self.deadline = None, None
+        while self.queue:
+            index = 0
+            if self.pending is not None:
+                index = next((i for i, (_, req) in enumerate(self.queue) if self.is_continuation(req)), None)
+                if index is None:
+                    break
+            frame, req = self.queue.pop(index)
+            response = translate(frame, self.uim, self.dms, self.control, self.nas)
+            replies.append(response)
+            if self.pending is not None:
+                self.pending, self.deadline = None, None
+            channel = self.euicc_channel(req)
+            if channel is not None and self.more_response(response):
+                self.pending = (req.client, channel)
+                self.deadline = self.clock() + 2
+        return replies
+
+    def euicc_channel(self, req):
+        if req.service != 0x0B or req.message != 0x3B:
+            return None
+        channel = req.tlvs.get(0x10, b'')
+        if len(channel) != 1 or channel[0] not in self.uim.euicc_channels:
+            return None
+        return channel[0]
+
+    def is_continuation(self, req):
+        if (req.client, self.euicc_channel(req)) != self.pending:
+            return False
+        apdu = req.tlvs.get(0x02, b'')
+        return len(apdu) >= 4 and apdu[3] == 0xC0
+
+    @staticmethod
+    def more_response(response):
+        payload = response[13:]
+        while payload:
+            tag, length = struct.unpack_from('<BH', payload)
+            value, payload = payload[3:3 + length], payload[3 + length:]
+            if tag == 0x10:
+                return len(value) >= 4 and value[-2] in (0x61, 0x9F)
+        return False

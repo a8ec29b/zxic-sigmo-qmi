@@ -46,6 +46,7 @@ class UIM:
         self.at = at
         self.lock = threading.Lock()
         self.channels = set()
+        self.euicc_channels = set()
         self.auth_attempts = set()
 
     def shutdown(self):
@@ -305,6 +306,8 @@ class UIM:
         except (RuntimeError, Unsupported):
             self.close({0x11: bytes([channel])})
             raise
+        if aid.startswith(bytes.fromhex('A0000005591010')):
+            self.euicc_channels.add(channel)
         return [(0x10, bytes([channel]))]
 
     def close(self, tlvs):
@@ -315,6 +318,7 @@ class UIM:
         if response[-2:] != b'\x90\x00':
             raise RuntimeError('MANAGE CHANNEL close failed')
         self.channels.remove(channel)
+        self.euicc_channels.discard(channel)
         return []
 
     def _exchange(self, channel, command):
@@ -349,6 +353,10 @@ class UIM:
         response = bytes.fromhex(match.group(2))
         if not 2 <= len(response) <= 1024:
             raise RuntimeError('invalid ZSIM response length')
+        if channel in self.euicc_channels and response[-2] == 0x91:
+            # 91xx reports APDU success and a pending proactive SIM command.
+            # Preserve the application data for the LPA, which expects 9000.
+            response = response[:-2] + b'\x90\x00'
         return [(0x10, struct.pack('<H', len(response)) + response)]
 
     def authenticate(self, tlvs):

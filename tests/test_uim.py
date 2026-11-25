@@ -183,6 +183,25 @@ class UIMTest(unittest.TestCase):
         self.assertEqual(decode_response(closed)[2][2], b'\0\0\0\0')
         self.assertFalse(uim.channels)
 
+    def test_euicc_proactive_status_preserves_result_data(self):
+        class ProactiveAT(FakeAT):
+            def at(self, command):
+                apdu = bytes.fromhex(command.split(',')[1])
+                if apdu[1] == 0xE2:
+                    return '+ZSIM: 8,"1234910B",0\r\nOK\r\n'
+                return super().at(command)
+
+        uim = UIM(ProactiveAT())
+        aid = bytes.fromhex('A0000005591010FFFFFFFF8900000100')
+        uim.open({0x10: bytes([len(aid)]) + aid})
+        command = b'\x80\xe2\x91\x00'
+        tlvs = {0x10: b'\x01', 0x02: struct.pack('<H', len(command)) + command}
+        self.assertEqual(dict(uim.send(tlvs))[0x10], b'\x04\x00\x12\x34\x90\x00')
+        uim.close({0x11: b'\x01'})
+        self.assertFalse(uim.euicc_channels)
+        uim.open({0x10: b'\x02\xa0\x00'})
+        self.assertEqual(dict(uim.send(tlvs))[0x10], b'\x04\x00\x12\x34\x91\x0b')
+
     def test_failed_apdu_is_not_retried(self):
         class FailingAT(FakeAT):
             def at(self, command):
