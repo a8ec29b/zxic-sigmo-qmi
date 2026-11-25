@@ -5,12 +5,15 @@ from .uim import Malformed, Unsupported, _one
 
 
 class Control:
-    def __init__(self):
+    def __init__(self, cat=None):
         self.clients = {2: set(), 3: set(), 11: set()}
+        self.cat = cat
+        if cat is not None:
+            self.clients[10] = set()
 
     def request(self, message, tlvs):
         if message == 0x21:
-            versions = bytes([3]) + struct.pack('<BHHBHHBHH', 2, 1, 0, 3, 1, 0, 11, 1, 0)
+            versions = bytes([len(self.clients)]) + b''.join(struct.pack('<BHH', service, 1, 0) for service in self.clients)
             return [(1, versions)]
         if message == 0x22:
             service = _one(tlvs[1])
@@ -26,6 +29,8 @@ class Control:
             if len(value) != 2 or value[0] not in self.clients or value[1] not in self.clients[value[0]]:
                 raise Malformed()
             self.clients[value[0]].remove(value[1])
+            if value[0] == 10 and self.cat.client == value[1]:
+                self.cat.client = None
             return [(1, value)]
         if message == 0x27:
             return []

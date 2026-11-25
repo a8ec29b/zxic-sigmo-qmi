@@ -17,7 +17,7 @@ usb.libusb_bulk_transfer.argtypes = [ptr,c.c_ubyte,ptr,c.c_int,c.POINTER(c.c_int
 class USBAT:
     def __init__(self, device):
         self.path=pathlib.Path('/sys/bus/usb/devices')/device; self.ctx=ptr(); self.handle=ptr(); self.channel=0; self.lock=threading.Lock(); self.port=3 if (self.path/'idProduct').read_text().strip() == '0536' else 4
-        self.atr=None; self.lines=b''; self.atr_mode=None; self.monitor_stop=threading.Event(); self.monitor=None
+        self.atr=None; self.lines=b''; self.atr_mode=None; self.monitor_stop=threading.Event(); self.monitor=None; self.stk_event=None
     def __enter__(self):
         if usb.libusb_init(c.byref(self.ctx)) != 0: raise RuntimeError('无法初始化 USB')
         bus=int((self.path/'busnum').read_text()); address=int((self.path/'devnum').read_text())
@@ -56,6 +56,8 @@ class USBAT:
         self.lines+=data
         while b'\n' in self.lines:
             line,self.lines=self.lines.split(b'\n',1)
+            if line.strip().startswith((b'+ZUPCI:', b'+ZUEND:')) and self.stk_event:
+                self.stk_event(line.strip().decode('ascii'))
             match=re.fullmatch(rb'\s*\+ZCARDATR:\s*(?:[01]\s*,\s*)?"([0-9a-fA-F]+)"\s*',line)
             if match and len(match.group(1))%2 == 0:
                 atr=bytes.fromhex(match.group(1).decode())

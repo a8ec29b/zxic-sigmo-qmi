@@ -7,6 +7,7 @@ from .control import Control
 from .dms import DMS
 from .nas import NAS
 from .dispatch import Dispatcher
+from .stk import CAT
 from .uim import UIM
 from .usb_at import USBAT
 
@@ -19,18 +20,25 @@ def main():
     signal.signal(signal.SIGTERM, lambda *_: raise_exit())
     with USBAT(args.device) as at:
         at.start_atr_notifications()
-        uim, dms, control, nas = UIM(at), DMS(at), Control(), NAS(at)
-        dispatcher = Dispatcher(uim, dms, control, nas)
+        uim, dms, nas = UIM(at), DMS(at), NAS(at)
+        cat = CAT(uim)
+        control = Control(cat)
+        dispatcher = Dispatcher(uim, dms, control, nas, cat=cat)
         try:
             with open(args.bridge, 'r+b', buffering=0) as bridge:
                 while True:
-                    ready, _, _ = select.select([bridge.fileno()], [], [], dispatcher.timeout())
+                    timeout = dispatcher.timeout()
+                    ready, _, _ = select.select([bridge.fileno()], [], [], min(timeout, 0.2) if timeout is not None else 0.2)
                     if ready:
                         replies = dispatcher.submit(os.read(bridge.fileno(), 65536))
                     else:
                         replies = dispatcher.drain()
                     for response in replies:
                         os.write(bridge.fileno(), response)
+                    if dispatcher.pending is None:
+                        cat.poll()
+                    for indication in cat.process_notifications():
+                        os.write(bridge.fileno(), indication)
         finally:
             uim.shutdown()
 

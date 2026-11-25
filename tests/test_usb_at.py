@@ -10,7 +10,7 @@ from zxic_qmi.usb_at import USBAT
 class ATRTest(unittest.TestCase):
     def test_get_atr_queries_current_value_and_discards_old_value(self):
         at = object.__new__(USBAT)
-        at.lock, at.lines, at.atr = threading.Lock(), b'', b'old'
+        at.lock, at.lines, at.atr, at.stk_event = threading.Lock(), b'', b'old', None
 
         def query(command):
             self.assertEqual(command, 'AT+ZCARDATR?')
@@ -24,7 +24,7 @@ class ATRTest(unittest.TestCase):
 
     def test_queries_atr_after_enabling_notifications(self):
         at = object.__new__(USBAT)
-        at.atr, at.lines = None, b''
+        at.atr, at.lines, at.stk_event = None, b'', None
         commands = []
 
         def command(value):

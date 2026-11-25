@@ -102,6 +102,31 @@ class UIMTest(unittest.TestCase):
         attrs = dict(uim._file_attributes(0x2F00, read, 0x2F06))[0x11]
         self.assertEqual(attrs[15:18], b'\x00\x00\x00')
 
+    def test_directory_attributes_ignore_resize_rule(self):
+        uim = UIM(FakeAT())
+        fcp = bytes.fromhex('621a8205422100230383022f008a01058b032f0608800200698801f0')
+        arr_fcp = bytes.fromhex('621a8205422100280a83022f068a01058b032f060280020190880130')
+        rules = bytes.fromhex('8401d4a40683010a950108800102a40683010a9501088001019000')
+        def read(command, fid, *args):
+            if command == 192:
+                return b'\x90\x00', fcp if fid == 0x2F00 else arr_fcp
+            return b'\x90\x00', rules
+        attrs = dict(uim._file_attributes(0x2F00, read, 0x2F06))[0x11]
+        self.assertEqual(struct.unpack('<HHBHH', attrs[:9]), (105, 0x2f00, 2, 35, 3))
+        self.assertEqual(attrs[9:15], bytes.fromhex('000000040800'))
+
+    def test_imsi_attributes_preserve_pin1_and_adm_rules(self):
+        uim = UIM(FakeAT())
+        fcp = bytes.fromhex('62178202412183026f078a01058b036f060580020009880138')
+        arr_fcp = bytes.fromhex('621a8205422100361683026f068a01058b036f0614800204a48801b8')
+        rules = bytes.fromhex('800102a40683010a950108800101a406830101950108')
+        def read(command, fid, *args):
+            if command == 192:
+                return b'\x90\x00', fcp if fid == 0x6F07 else arr_fcp
+            return b'\x90\x00', rules
+        attrs = dict(uim._file_attributes(0x6F07, read, 0x6F06))[0x11]
+        self.assertEqual(attrs[9:15], bytes.fromhex('040100040800'))
+
     def test_usim_file_access_uses_selected_application(self):
         aid = bytes.fromhex('A000000087100201')
         class USIM(UIM):

@@ -225,6 +225,9 @@ class UIM:
         for (tag, modes), (condition_tag, condition) in zip(items[::2], items[1::2]):
             if len(modes) != 1:
                 raise Unsupported()
+            if tag == 0x84 and modes == b'\xd4':
+                # RESIZE FILE has no corresponding QMI file-security field.
+                continue
             if tag == 0x80:
                 indexes = [index for index, bit in ((0, 1), (1, 2), (3, 8), (4, 16)) if modes[0] & bit]
             elif tag == 0x84 and modes == b'\x32':
@@ -240,9 +243,9 @@ class UIM:
                 rule = b'\x01\x00\x00'
             elif condition_tag == 0xA4:
                 key = dict(_ber_items(condition))
-                if key.get(0x95) != b'\x08' or key.get(0x83) != b'\x0a':
+                if key.get(0x95) != b'\x08' or key.get(0x83) not in (b'\x01', b'\x0a'):
                     raise Unsupported()
-                rule = b'\x04\x08\x00'
+                rule = b'\x04' + (b'\x01\x00' if key[0x83] == b'\x01' else b'\x08\x00')
             else:
                 raise Unsupported()
             for index in indexes:

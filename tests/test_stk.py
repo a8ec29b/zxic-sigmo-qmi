@@ -1,0 +1,81 @@
+import unittest
+import struct
+
+from zxic_qmi.stk import CAT, proactive_command
+
+
+class FakeUIM:
+    def __init__(self):
+        self.at = type('AT', (), {})()
+        self.commands = []
+
+    def _exchange(self, channel, command):
+        self.commands.append((channel, command))
+        return bytes.fromhex('9100')
+
+
+class ProactiveCommandTest(unittest.TestCase):
+    def test_observed_setup_menu(self):
+        event = '+ZUPCI: 37,1,0,6553544B2E6D65,2,240,,,50726F66696C6573,,241,,,446F776E6C6F6164,,0'
+        self.assertEqual(proactive_command(event), bytes.fromhex(
+            'D02881030125008202818285076553544B2E6D65'
+            '8F09F050726F66696C65738F09F1446F776E6C6F6164'))
+
+    def test_observed_display_text(self):
+        event = '+ZUPCI: 33,1,0,4,"5345205354413A204F4B"'
+        self.assertEqual(proactive_command(event), bytes.fromhex(
+            'D0168103012100820281028D0B045345205354413A204F4B'))
+
+    def test_observed_get_input(self):
+        event = '+ZUPCI: 35,1,1,4,"496E707574204368616C6C656E6765",0,64'
+        self.assertEqual(proactive_command(event), bytes.fromhex(
+            'D01F8103012301820281028D1004496E707574204368616C6C656E6765'
+            '91020040'))
+
+    def test_long_select_item_uses_ber_long_length(self):
+        event = '+ZUPCI: 36,1,0,546F6F6C73,9,255,,,2A2A45584954204D454E552A2A,,1,,,4279706173732053544B204D656E75,,2,,,50726F63657373204E6F74696669636174696F6E,,3,,,52656D6F7465204D616E6167656D656E74,,4,,,4163746976617465204C6963656E7365,,5,,,5365727669636520436F6465,,6,,,446562756720496E666F,,222,,,5265626F6F74,,223,,,466163746F7279205265736574,,,0'
+        command = proactive_command(event)
+        self.assertEqual(command[:2], b'\xd0\x81')
+        self.assertEqual(command[2], len(command) - 3)
+        self.assertIn(bytes.fromhex('8F0B06446562756720496E666F'), command)
+
+    def test_rejects_unmapped_command(self):
+        with self.assertRaises(ValueError):
+            proactive_command('+ZUPCI: 99,1,0')
+
+    def test_event_after_cache_read_is_delivered_to_cat_client(self):
+        uim = FakeUIM()
+        cat = CAT(uim)
+        event = '+ZUPCI: 37,1,0,6553544B2E6D65,1,240,,,50726F66696C6573,,0'
+        uim.at.stk_event(event)
+        self.assertEqual(cat.process_notifications(), [])
+        cat.request(4, 1, {0x10: b'\x08\x00\x00\x00'})
+        frames = cat.process_notifications()
+        self.assertEqual(len(frames), 1)
+        self.assertEqual(frames[0][4:7], b'\x0a\x04\x04')
+        self.assertIn(proactive_command(event), frames[0])
+
+    def test_cat_envelope_and_terminal_response_use_zsim(self):
+        uim = FakeUIM()
+        cat = CAT(uim)
+        envelope = bytes.fromhex('D307820201819001F2')
+        value = struct.pack('<HH', 0, len(envelope)) + envelope
+        self.assertEqual(cat.request(1, 0x22, {1: value}), [(0x10, bytes.fromhex('910000'))])
+        self.assertEqual(uim.commands[-1][1], bytes.fromhex('80C2000009D307820201819001F200'))
+        response = bytes.fromhex('810301240082028281830100900106')
+        cat.request(1, 0x21, {1: struct.pack('<IH', 7, len(response)) + response})
+        self.assertEqual(uim.commands[-1][1], bytes.fromhex('801400000F810301240082028281830100900106'))
+
+    def test_new_profile_replays_menu_even_if_cache_was_queried(self):
+        uim = FakeUIM()
+        cat = CAT(uim)
+        cat.request(1, 0x2d, {1: b'\x05', 0x10: b'\x01\x09'})
+        uim.at.stk_event('+ZUPCI: 37,1,0,6553544B2E6D65,1,240,,,50726F66696C6573,,0')
+        cat.process_notifications()
+        cat.request(1, 0x2f, {1: struct.pack('<I', 1)})
+        cat.request(1, 1, {0x10: b'\x08\x00\x00\x00'})
+        self.assertEqual(len(cat.process_notifications()), 1)
+
+
+if __name__ == '__main__':
+    unittest.main()
