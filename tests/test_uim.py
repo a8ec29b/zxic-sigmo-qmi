@@ -65,6 +65,18 @@ class UIMTest(unittest.TestCase):
         result = translate(request(0x24, [(1, b'\x00\x00'), (2, b'\x00\x2f\x04\x00\x3f\x20\x7f')]), uim)
         self.assertEqual(decode_response(result)[2][2], struct.pack('<HH', 1, 94))
 
+    def test_increase_security_is_not_append_security(self):
+        uim = UIM(FakeAT())
+        fcp = bytes.fromhex('621482054621000a0283022f008b032f060180020014')
+        arr_fcp = bytes.fromhex('620782054221003001')
+        rules = bytes.fromhex('800101900080010497008401329000')
+        def read(command, fid, *args):
+            if command == 192:
+                return b'\x90\x00', fcp if fid == 0x2F00 else arr_fcp
+            return b'\x90\x00', rules
+        attrs = dict(uim._file_attributes(0x2F00, read, 0x2F06))[0x11]
+        self.assertEqual(attrs[15:18], b'\x00\x00\x00')
+
     def test_usim_file_access_uses_selected_application(self):
         aid = bytes.fromhex('A000000087100201')
         class USIM(UIM):

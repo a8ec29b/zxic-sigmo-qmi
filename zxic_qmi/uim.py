@@ -212,13 +212,19 @@ class UIM:
         if len(items) % 2:
             raise Unsupported()
         security = [b'\x01\x00\x00'] * 5
-        assigned = 0
+        assigned = set()
         for (tag, modes), (condition_tag, condition) in zip(items[::2], items[1::2]):
-            if tag != 0x80 or len(modes) != 1:
+            if len(modes) != 1:
                 raise Unsupported()
-            if assigned & modes[0]:
+            if tag == 0x80:
+                indexes = [index for index, bit in ((0, 1), (1, 2), (3, 8), (4, 16)) if modes[0] & bit]
+            elif tag == 0x84 and modes == b'\x32':
+                indexes = [2]
+            else:
                 raise Unsupported()
-            assigned |= modes[0]
+            if assigned.intersection(indexes):
+                raise Unsupported()
+            assigned.update(indexes)
             if condition_tag == 0x90 and not condition:
                 rule = b'\x00\x00\x00'
             elif condition_tag == 0x97 and not condition:
@@ -230,9 +236,10 @@ class UIM:
                 rule = b'\x04\x08\x00'
             else:
                 raise Unsupported()
-            for index, bit in enumerate((1, 2, 4, 8, 16)):
-                if modes[0] & bit:
-                    security[index] = rule
+            for index in indexes:
+                security[index] = rule
+        if kind == 1 and 2 not in assigned:
+            raise Unsupported()
         encoded = struct.pack('<HHBHH', int.from_bytes(size, 'big'), file_id, kind, record_size, records)
         encoded += b''.join(security) + struct.pack('<H', len(fcp)) + fcp
         return [(0x10, sw), (0x11, encoded)]
