@@ -58,6 +58,9 @@ class UIMTest(unittest.TestCase):
         at.atr = observer.atr
         response = decode_response(translate(frame, uim))[2]
         self.assertEqual(response[0x10], b'\x06\x3b\x80\x81\x2f\x82\xac')
+        with redirect_stdout(StringIO()):
+            observer._observe(b'+ZCARDATR: 1,"3B80812F82AC"\r\n')
+        self.assertEqual(observer.atr, at.atr)
 
     def test_ef_dir_attributes_and_record(self):
         class DirectoryAT(FakeAT):

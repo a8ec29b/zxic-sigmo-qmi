@@ -16,11 +16,11 @@
 
 棒内当前运行 `/tmp/zxct-ims --webui`。它需要在 Sigmo IMS 路径实际接管后移除；`zxic-chnct-ims/deploy/uninstall-autostart.sh` 记录了其安装入口及卸载行为。旧项目已有 `AT+ZPDPACT` 激活 IMS、`AT+ZSIM` 鉴权和设备端 IPv6 转发的实验结果，但不能把 ECM 或 TUN 直接视作 QMAP。Sigmo 的 VoLTE QMI 路径要求相应数据接口和 mux 语义，需一并实现并验证。
 
-当前卡状态来自 `AT+CPIN?` 和 `AT+CRSM` 读取的 EF.DIR，只有唯一 USIM 应用时才标记主应用。QMI 文件读取支持 MF 下的 EF.DIR、EF.ICCID、EF.ARR，以及唯一 USIM 应用的直接子文件；属性查询仅转换已识别的 EF.ARR 规则。ISIM、其他文件路径、复杂访问规则和卡状态变更事件仍待实现。未知 PIN 状态和重试次数保持未知；`AT+ZATR?` 和 `AT+ATR?` 均不支持。固件包含 `AT+ZCARDATR`，查询返回通知设置，启用通知未立即返回已有 ATR，实验后已恢复原设置。Sigmo 基于 ATR 分类 eUICC，因此即使逻辑通道可用，eSIM 功能仍不能视为已接通。
+当前卡状态来自 `AT+CPIN?` 和 `AT+CRSM` 读取的 EF.DIR，只有唯一 USIM 应用时才标记主应用。QMI 文件读取支持 MF 下的 EF.DIR、EF.ICCID、EF.ARR，以及唯一 USIM 应用的直接子文件；属性查询仅转换已识别的 EF.ARR 规则。ISIM、其他文件路径、复杂访问规则和卡状态变更事件仍待实现。未知 PIN 状态和重试次数保持未知；`AT+ZATR?` 和 `AT+ATR?` 均不支持。固件的 `AT+ZCARDATR?` 在通知开启时同时返回开关和真实 ATR；转译进程读取该值并通过 QMI UIM Get ATR 返回。Sigmo 已据此识别 eUICC。
 
-当前工具环境的进程继承 `NoNewPrivs: 1`，使 `pkexec` 无法获得 root；已由用户在本机终端启动实验 WWAN 内核模块。`CCHO` 把产品 AID 探测的卡响应折叠为 CME 15；改用 `ZSIM` 发送 MANAGE CHANNEL 和 SELECT 后，Sigmo 的只读接口已取得安全元件和配置清单。网页仍显示正在检测 SIM，因为尚未取得 ATR。设备上现有的原厂后台和用户态 IMS 均未停止或卸载。
+当前工具环境的进程继承 `NoNewPrivs: 1`，使 `pkexec` 无法获得 root；已由用户在本机终端启动实验 WWAN 内核模块。`CCHO` 把产品 AID 探测的卡响应折叠为 CME 15；改用 `ZSIM` 发送 MANAGE CHANNEL 和 SELECT 后，Sigmo 的只读接口已取得安全元件和配置清单。重启桥接并刷新 SIM 状态后，网页已识别 eUICC 并显示六个配置。设备上现有的原厂后台和用户态 IMS 均未停止或卸载。
 
-转译进程启动时开启 `ZCARDATR` 通知，退出时恢复原开关；收到符合格式的 ATR 后通过 QMI UIM Get ATR 返回。通过 Sigmo 开启和关闭一次飞行模式后，确认已恢复关闭状态，eSIM 配置仍可读取；刷新 SIM 状态后网页仍显示正在检测 SIM，尚未完成 ATR 分类。没有收到真实通知时返回不支持。
+转译进程启动时查询 `ZCARDATR`，必要时开启通知并再次查询；退出时恢复原开关。查询或通知提供符合格式的 ATR 时将其缓存并通过 QMI 返回，否则返回不支持。飞行模式开关测试后已恢复关闭状态，配置仍可读取。eSIM 写操作、卡更换和配置切换时的 ATR 缓存及卡状态通知尚需验证。
 
 一次并发 QMI 诊断在发出临时逻辑通道的关闭命令后遇到 I/O 错误，无法确认该次关闭的结果；后续 Sigmo eSIM 只读查询成功。该实验入口不应与另一个直接 QMI 客户端并发使用。
 

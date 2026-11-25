@@ -56,18 +56,20 @@ class USBAT:
         self.lines+=data
         while b'\n' in self.lines:
             line,self.lines=self.lines.split(b'\n',1)
-            match=re.fullmatch(rb'\s*\+ZCARDATR:\s*"([0-9a-fA-F]+)"\s*',line)
+            match=re.fullmatch(rb'\s*\+ZCARDATR:\s*(?:[01]\s*,\s*)?"([0-9a-fA-F]+)"\s*',line)
             if match and len(match.group(1))%2 == 0:
                 atr=bytes.fromhex(match.group(1).decode())
                 if 2 <= len(atr) <= 33 and atr[0] in (0x3B,0x3F):
                     self.atr=atr
-                    print('已收到 SIM ATR 通知。',flush=True)
+                    print('已读取 SIM ATR。',flush=True)
     def start_atr_notifications(self):
         response=self.at('AT+ZCARDATR?')
         match=re.search(r'\+ZCARDATR:\s*([01])',response)
         if not match: raise RuntimeError('invalid ZCARDATR response')
         self.atr_mode=int(match.group(1))
-        if self.atr_mode == 0: self.at('AT+ZCARDATR=1')
+        if self.atr_mode == 0:
+            self.at('AT+ZCARDATR=1')
+            if not self.atr: self.at('AT+ZCARDATR?')
         self.monitor=threading.Thread(target=self._monitor_atr,daemon=True)
         self.monitor.start()
     def _monitor_atr(self):
