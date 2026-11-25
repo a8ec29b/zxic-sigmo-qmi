@@ -1,0 +1,43 @@
+import struct
+import unittest
+
+from zxic_qmi.dms import DMS
+from zxic_qmi.qmux import translate
+from test_uim import decode_response
+
+
+def dms_request(message):
+    body = struct.pack('<BHHH', 0, 1, message, 0)
+    return struct.pack('<BHBBB', 1, len(body) + 5, 0, 2, 1) + body
+
+
+class FakeAT:
+    def __init__(self, value):
+        self.value = value
+        self.commands = []
+
+    def at(self, command):
+        self.commands.append(command)
+        return self.value
+
+
+class DMSTest(unittest.TestCase):
+    def test_imei_is_in_correct_tlv(self):
+        at = FakeAT('\r\n+CGSN: 123456789012345\r\n\r\nOK\r\n')
+        values = decode_response(translate(dms_request(0x25), None, DMS(at)))[2]
+        self.assertEqual(values[0x11], b'123456789012345')
+        self.assertEqual(at.commands, ['AT+CGSN'])
+
+    def test_operating_mode_maps_radio_off(self):
+        at = FakeAT('\r\n+CFUN: 4\r\n\r\nOK\r\n')
+        values = decode_response(translate(dms_request(0x2D), None, DMS(at)))[2]
+        self.assertEqual(values[1], b'\x01')
+
+    def test_unknown_mode_is_not_reported_as_online(self):
+        at = FakeAT('\r\n+CFUN: 7\r\n\r\nOK\r\n')
+        values = decode_response(translate(dms_request(0x2D), None, DMS(at)))[2]
+        self.assertEqual(values[2], struct.pack('<HH', 1, 94))
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -45,12 +45,17 @@ class Request:
         return struct.pack('<BHBBB', 1, len(body) + 5, 0x80, self.service, self.client) + body
 
 
-def translate(frame, uim):
+def translate(frame, uim, dms=None, control=None):
     request = Request.parse(frame)
     try:
-        if request.service != 0x0B:
+        if request.service == 0 and control is not None:
+            values = control.request(request.message, request.tlvs)
+        elif request.service == 0x0B:
+            values = uim.request(request.message, request.tlvs)
+        elif request.service == 0x02 and dms is not None:
+            values = dms.request(request.message, request.tlvs)
+        else:
             raise Unsupported()
-        values = uim.request(request.message, request.tlvs)
         return request.response(values)
     except (KeyError, Malformed):
         return request.response(error=1)

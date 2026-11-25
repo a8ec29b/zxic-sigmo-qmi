@@ -67,6 +67,20 @@ class UIMTest(unittest.TestCase):
         self.assertEqual(decode_response(result)[2][2], struct.pack('<HH', 1, 3))
         self.assertEqual(len(at.commands), 1)
 
+    def test_authentication_is_not_replayed_after_timeout(self):
+        class FailingAT(FakeAT):
+            def at(self, command):
+                self.commands.append(command)
+                raise RuntimeError('timeout')
+        at = FailingAT()
+        uim = UIM(at)
+        command = b'\x00\x88\x00\x81\x22\x10' + bytes(range(16)) + b'\x10' + bytes(range(16))
+        frame = request(0x3B, [(1, b'\x01'), (0x10, b'\x00'), (2, struct.pack('<H', len(command)) + command)])
+        translate(frame, uim)
+        translate(frame, uim)
+        self.assertEqual(len(at.commands), 1)
+        self.assertTrue(at.commands[0].endswith('00,0'))
+
     def test_unsupported_slot_does_not_use_device(self):
         at = FakeAT()
         result = translate(request(0x42, [(1, b'\x02'), (0x10, b'\x02\xA0\x00')]), UIM(at))

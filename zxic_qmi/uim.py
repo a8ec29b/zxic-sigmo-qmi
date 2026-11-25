@@ -1,4 +1,5 @@
 """QMI UIM logical-channel operations backed by the modem's AT interface."""
+import hashlib
 import re
 import struct
 import threading
@@ -35,6 +36,7 @@ class UIM:
         self.at = at
         self.lock = threading.Lock()
         self.channels = set()
+        self.auth_attempts = set()
 
     def request(self, message, tlvs):
         with self.lock:
@@ -86,6 +88,13 @@ class UIM:
         if cla & 0x40:
             raise Unsupported()
         command = bytes([(cla & 0xFC) | channel]) + command[1:]
+        if len(command) == 39 and command[1:5] == b'\x88\x00\x81\x22' and command[5] == 16 and command[22] == 16:
+            command += b'\x00'
+        if command[1] == 0x88:
+            challenge = hashlib.sha256(command[1:]).digest()
+            if challenge in self.auth_attempts:
+                raise RuntimeError('authentication challenge already attempted')
+            self.auth_attempts.add(challenge)
         data = command.hex().upper()
         result = self.at.at(f'AT+ZSIM={len(data)},{data},0')
         match = re.search(r'\+ZSIM:\s*(\d+),"?([0-9a-fA-F]+)"?(?:,(\d+))?', result)
