@@ -6,8 +6,8 @@
 | --- | --- | --- |
 | CTL | 服务版本、客户端 ID 分配和释放、同步 | 单元测试，以及 wwan-go DMS 实际交互 |
 | DMS | 设备身份、射频状态和 LTE 能力查询 | 已通过 wwan-go 对连接的棒子进行只读查询；最大速率填零，硬件版本返回空字符串，表示尚无 AT 来源 |
-| UIM | 逻辑通道、APDU、IMS AKA、卡和卡槽状态，以及 EF.ICCID 的只读映射 | 通过 wwan-go 实机读取卡状态、卡槽和 ICCID，并打开关闭 eUICC 逻辑通道；AKA 和 eSIM 管理尚未端到端验证 |
-| NAS | 驻网和分组附着状态查询 | wwan-go 实机查询成功；运营商、信号、频段、网络选择及事件待实现 |
+| UIM | 逻辑通道、APDU、IMS AKA、卡和卡槽状态，以及 EF.ICCID 的只读映射 | 通过 wwan-go 实机读取卡状态、卡槽和 ICCID；使用 Sigmo 相同的 euicc-go 库经 QMI 消息转译读取 EID 和配置清单；AKA 和 Sigmo 内 eSIM 管理尚未端到端验证 |
+| NAS | 驻网和分组附着状态查询、无信号时的空信号信息 | wwan-go 实机状态查询成功；运营商、有效信号的测量值、频段、网络选择及事件待实现 |
 | WMS / Voice | 待实现 | 需要原始 PDU、短信生命周期、通知与 USSD |
 | WDS / WDA | 待实现 | 需要 IMS 和普通数据上下文、地址、P-CSCF、实际接口及断连 |
 | IMSA / IMSS / CAT | 待实现 | 需要对照 Sigmo 实际请求和设备能力 |
@@ -16,4 +16,6 @@
 
 棒内当前运行 `/tmp/zxct-ims --webui`。它需要在 Sigmo IMS 路径实际接管后移除；`zxic-chnct-ims/deploy/uninstall-autostart.sh` 记录了其安装入口及卸载行为。旧项目已有 `AT+ZPDPACT` 激活 IMS、`AT+ZSIM` 鉴权和设备端 IPv6 转发的实验结果，但不能把 ECM 或 TUN 直接视作 QMAP。Sigmo 的 VoLTE QMI 路径要求相应数据接口和 mux 语义，需一并实现并验证。
 
-当前卡状态来自 `AT+CPIN?` 和 `AT+CRSM` 读取的 EF.DIR，只有唯一 USIM 应用时才标记主应用。未知 PIN 状态和重试次数保持未知；未找到真实 ATR 的读取入口，`AT+ZATR?` 和 `AT+ATR?` 均不支持。Sigmo 基于 ATR 分类 eUICC，因此即使逻辑通道可用，eSIM 功能仍不能视为已接通。EF.ICCID 是目前唯一实现的 QMI 文件读取，其他 SIM 文件及卡状态变更事件仍待实现。
+当前卡状态来自 `AT+CPIN?` 和 `AT+CRSM` 读取的 EF.DIR，只有唯一 USIM 应用时才标记主应用。未知 PIN 状态和重试次数保持未知；`AT+ZATR?` 和 `AT+ATR?` 均不支持。固件包含 `AT+ZCARDATR`，查询返回通知设置，启用通知未立即返回已有 ATR，实验后已恢复原设置。Sigmo 基于 ATR 分类 eUICC，因此即使逻辑通道可用，eSIM 功能仍不能视为已接通。EF.ICCID 是目前唯一实现的 QMI 文件读取，其他 SIM 文件及卡状态变更事件仍待实现。
+
+当前环境的提权进程继承 `NoNewPrivs: 1`，使 `pkexec` 无法获得 root，实验 WWAN 内核模块尚未加载。设备上现有的原厂后台和用户态 IMS 均未停止或卸载。

@@ -20,6 +20,15 @@ class FakeAT:
 
 
 class NASTest(unittest.TestCase):
+    def test_unknown_signal_reports_no_radio_measurements(self):
+        class NoSignal:
+            def at(self, command):
+                self.asserted = command
+                return '+CSQ: 99,99,0\r\nOK\r\n'
+        at = NoSignal()
+        self.assertEqual(NAS(at).request(0x4F, {}), [])
+        self.assertEqual(at.asserted, 'AT+CSQ')
+
     def test_roaming_registered_lte(self):
         at = FakeAT('+CEREG: 2,5,"1234","1234567",7\r\nOK', '+CGATT: 1\r\nOK')
         values = decode_response(translate(nas_request(), None, nas=NAS(at)))[2]

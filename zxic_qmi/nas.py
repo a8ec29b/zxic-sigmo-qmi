@@ -11,6 +11,14 @@ class NAS:
         self.at = at
 
     def request(self, message, tlvs):
+        if message == 0x4F:
+            signal = self.at.at('AT+CSQ')
+            match = re.search(r'\+CSQ:\s*(\d+)\s*,', signal)
+            if not match:
+                raise RuntimeError('missing signal response')
+            if int(match.group(1)) == 99:
+                return []
+            raise Unsupported()
         if message != 0x24:
             raise Unsupported()
         registration = self.at.at('AT+CEREG?')
