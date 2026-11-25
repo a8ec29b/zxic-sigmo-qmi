@@ -42,6 +42,9 @@ class FakeAT:
             return '\r\n+ZSIM: 8,"12346A82",0\r\n\r\nOK\r\n'
         raise RuntimeError('failed')
 
+    def get_atr(self):
+        return self.atr
+
 
 class UIMTest(unittest.TestCase):
     def test_atr_notification_and_qmi_response(self):

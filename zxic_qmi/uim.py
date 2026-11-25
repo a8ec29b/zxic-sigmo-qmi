@@ -60,8 +60,10 @@ class UIM:
             if message == 0x47:
                 return self.slot_status()
             if message == 0x41:
-                atr = self.at.atr
-                if _one(tlvs[0x01]) != 1 or not atr:
+                if _one(tlvs[0x01]) != 1:
+                    raise Unsupported()
+                atr = self.at.get_atr()
+                if not atr:
                     raise Unsupported()
                 return [(0x10, bytes([len(atr)]) + atr)]
             if message == 0x20:

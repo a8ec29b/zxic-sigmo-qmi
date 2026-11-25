@@ -1,4 +1,5 @@
 import unittest
+import threading
 from contextlib import redirect_stdout
 from io import StringIO
 from unittest.mock import patch
@@ -7,6 +8,20 @@ from zxic_qmi.usb_at import USBAT
 
 
 class ATRTest(unittest.TestCase):
+    def test_get_atr_queries_current_value_and_discards_old_value(self):
+        at = object.__new__(USBAT)
+        at.lock, at.lines, at.atr = threading.Lock(), b'', b'old'
+
+        def query(command):
+            self.assertEqual(command, 'AT+ZCARDATR?')
+            at._observe(b'+ZCARDATR: 1,"3B80812F82AC"\r\n')
+
+        at._at = query
+        with redirect_stdout(StringIO()):
+            self.assertEqual(at.get_atr(), bytes.fromhex('3B80812F82AC'))
+        at._at = lambda command: None
+        self.assertIsNone(at.get_atr())
+
     def test_queries_atr_after_enabling_notifications(self):
         at = object.__new__(USBAT)
         at.atr, at.lines = None, b''

@@ -79,6 +79,11 @@ class USBAT:
     def at(self,command):
         with self.lock:
             return self._at(command)
+    def get_atr(self):
+        with self.lock:
+            self.atr=None
+            self._at('AT+ZCARDATR?')
+            return self.atr
     def _at(self,command):
         wire=c.create_string_buffer((command+'\r').encode()); n=c.c_int()
         rc=usb.libusb_bulk_transfer(self.handle,self.port,wire,len(wire)-1,c.byref(n),2000)
