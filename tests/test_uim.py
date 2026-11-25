@@ -40,6 +40,68 @@ class FakeAT:
 
 
 class UIMTest(unittest.TestCase):
+    def test_ef_dir_attributes_and_record(self):
+        class DirectoryAT(FakeAT):
+            def at(self, command):
+                replies = {
+                    'AT+CRSM=192,12032,0,0,15': '621A8205422100260283022F008A01058B032F060A8002004C8801F0',
+                    'AT+CRSM=192,12038,0,0,15': '62198205422100301083022F068A01058B032F060A800203008800',
+                    'AT+CRSM=178,12038,10,4,48': '800101900080015AA40683010A950108' + 'FF' * 32,
+                    'AT+CRSM=178,12032,1,4,38': '61094F07A0000000871002' + 'FF' * 27,
+                }
+                return '+CRSM: 144,0,"' + replies[command] + '"\r\nOK\r\n'
+        uim = UIM(DirectoryAT())
+        file_tlvs = [(1, b'\x00\x00'), (2, b'\x00\x2f\x02\x00\x3f')]
+        attrs = decode_response(translate(request(0x24, file_tlvs), uim))[2]
+        self.assertEqual(attrs[2], b'\0\0\0\0')
+        self.assertEqual(struct.unpack('<HHBHH', attrs[0x11][:9]), (76, 0x2f00, 2, 38, 2))
+        self.assertEqual(attrs[0x11][9:24], b'\x00\x00\x00' + b'\x04\x08\x00' + b'\x01\x00\x00' + b'\x04\x08\x00' * 2)
+        record = decode_response(translate(request(0x21, file_tlvs + [(3, b'\x01\x00\x26\x00')]), uim))[2]
+        self.assertEqual(record[0x10], b'\x90\x00')
+        self.assertEqual(len(record[0x11]), 40)
+
+    def test_rejects_other_sim_file_paths(self):
+        uim = UIM(FakeAT())
+        result = translate(request(0x24, [(1, b'\x00\x00'), (2, b'\x00\x2f\x04\x00\x3f\x20\x7f')]), uim)
+        self.assertEqual(decode_response(result)[2][2], struct.pack('<HH', 1, 94))
+
+    def test_usim_file_access_uses_selected_application(self):
+        aid = bytes.fromhex('A000000087100201')
+        class USIM(UIM):
+            def usim_applications(self):
+                return [aid]
+        class USIMAT(FakeAT):
+            def at(self, command):
+                if not command.startswith('AT+ZSIM='):
+                    return super().at(command)
+                self.commands.append(command)
+                apdu = bytes.fromhex(command.split(',')[1])
+                if apdu[1] == 0xA4:
+                    fid = apdu[-2:]
+                    payload = {
+                        b'\x6f\xad': '62178202412183026FAD8A01058B036F060A80020004880118',
+                        b'\x6f\x06': '621A8205422100301083026F068A01058B036F060A800203008801B8',
+                    }[fid]
+                elif apdu[1] == 0xB2:
+                    payload = '800101900080015AA40683010A950108' + 'FF' * 32
+                elif apdu[1] == 0xB0:
+                    payload = '01020304'
+                else:
+                    raise RuntimeError('unexpected APDU')
+                payload += '9000'
+                return f'+ZSIM: {len(payload)},"{payload}",0\r\nOK\r\n'
+        at = USIMAT()
+        uim = USIM(at)
+        file_tlvs = [(1, b'\x00\x00'), (2, b'\xad\x6f\x04\x00\x3f\xff\x7f')]
+        attrs = decode_response(translate(request(0x24, file_tlvs), uim))[2]
+        self.assertEqual(struct.unpack('<HHBHH', attrs[0x11][:9]), (4, 0x6fad, 0, 0, 0))
+        data = decode_response(translate(request(0x20, file_tlvs + [(3, b'\x00\x00\x04\x00')]), uim))[2]
+        self.assertEqual(data[0x11], b'\x04\x00\x01\x02\x03\x04')
+        self.assertEqual(at.commands.count('AT+CCHC=1'), 2)
+        wrong_aid = b'\x04\x02\xa0\x00'
+        result = translate(request(0x20, [(1, wrong_aid), *file_tlvs[1:], (3, b'\x00\x00\x04\x00')]), uim)
+        self.assertEqual(decode_response(result)[2][2], struct.pack('<HH', 1, 94))
+
     def test_logical_channel_and_status_word(self):
         at = FakeAT()
         uim = UIM(at)

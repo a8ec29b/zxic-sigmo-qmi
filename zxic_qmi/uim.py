@@ -3,6 +3,7 @@ import hashlib
 import re
 import struct
 import threading
+from contextlib import contextmanager
 
 
 class Unsupported(Exception):
@@ -60,6 +61,10 @@ class UIM:
                 return self.slot_status()
             if message == 0x20:
                 return self.read_transparent(tlvs)
+            if message == 0x21:
+                return self.read_record(tlvs)
+            if message == 0x24:
+                return self.file_attributes(tlvs)
             if message == 0x34:
                 return self.authenticate(tlvs)
             if message not in (0x42, 0x3F, 0x3B):
@@ -99,6 +104,15 @@ class UIM:
         indexes = b'\xff\xff' * 4
         if state is None:
             return [(0x10, indexes + b'\x01\x00\x00\x00\x00\x00\x00')]
+        apps = self.usim_applications()
+        if len(apps) == 1:
+            indexes = b'\x00\x00' + indexes[2:]
+        card = b'\x01\x00\x00\x00\x00' + bytes([len(apps)])
+        for aid in apps:
+            card += bytes([2, state, 0, 0, 0, 0, len(aid)]) + aid + b'\x00' * 7
+        return [(0x10, indexes + b'\x01' + card)]
+
+    def usim_applications(self):
         sw, fcp = self.crsm(192, 0x2F00, 0, 0, 15)
         if sw != b'\x90\x00':
             raise RuntimeError('cannot read EF.DIR attributes')
@@ -118,27 +132,136 @@ class UIM:
                 aid = dict(_ber_items(template)).get(0x4F, b'')
                 if aid.startswith(bytes.fromhex('A0000000871002')):
                     apps.append(aid)
-        if len(apps) == 1:
-            indexes = b'\x00\x00' + indexes[2:]
-        card = b'\x01\x00\x00\x00\x00' + bytes([len(apps)])
-        for aid in apps:
-            card += bytes([2, state, 0, 0, 0, 0, len(aid)]) + aid + b'\x00' * 7
-        return [(0x10, indexes + b'\x01' + card)]
+        return apps
 
     def slot_status(self):
         state = self.pin_state()
         physical = 1 if state is None else 2
         return [(0x10, b'\x01' + struct.pack('<IIBB', physical, 1, 1, 0))]
 
+    @contextmanager
+    def file_access(self, tlvs):
+        session = tlvs[0x01]
+        if len(session) < 2 or session[1] != len(session) - 2:
+            raise Malformed()
+        value = tlvs[0x02]
+        if len(value) < 3 or value[2] != len(value) - 3:
+            raise Malformed()
+        file_id = int.from_bytes(value[:2], 'little')
+        if session in (b'\x00\x00', b'\x04\x00', b'\x06\x00') and value[3:] == b'\x00\x3f' and file_id in (0x2F00, 0x2FE2, 0x2F06):
+            yield file_id, self.crsm
+            return
+        if session[0] not in (0, 4) or value[3:] != b'\x00\x3f\xff\x7f':
+            raise Unsupported()
+        apps = self.usim_applications()
+        if len(apps) != 1 or (session[0] == 4 and not session[2:]) or (session[2:] and session[2:] != apps[0]):
+            raise Unsupported()
+        channel = self.open({0x10: bytes([len(apps[0])]) + apps[0]})[0][1][0]
+        try:
+            def apdu(command):
+                response = self.send({0x10: bytes([channel]), 0x02: struct.pack('<H', len(command)) + command})[0][1][2:]
+                return response[-2:], response[:-2]
+
+            def read(command, current_id, p1, p2, p3):
+                sw, data = apdu(b'\x00\xa4\x00\x04\x02' + current_id.to_bytes(2, 'big'))
+                if sw[0] in (0x61, 0x9F):
+                    sw, data = apdu(bytes([0, 0xC0, 0, 0, sw[1]]))
+                if command == 192 or sw != b'\x90\x00':
+                    return sw, data
+                return apdu(bytes([0, command, p1, p2, p3]))
+
+            yield file_id, read
+        finally:
+            self.close({0x11: bytes([channel])})
+
+    def file_attributes(self, tlvs):
+        with self.file_access(tlvs) as (file_id, read):
+            return self._file_attributes(file_id, read, 0x2F06 if tlvs[0x02][3:] == b'\x00\x3f' else 0x6F06)
+
+    def _file_attributes(self, file_id, read, expected_arr):
+        sw, fcp = read(192, file_id, 0, 0, 15)
+        if sw != b'\x90\x00':
+            return [(0x10, sw)]
+        outer = dict(_ber_items(fcp))
+        fields = dict(_ber_items(outer[0x62]))
+        descriptor, size, identity, access = (fields[x] for x in (0x82, 0x80, 0x83, 0x8B))
+        if not descriptor or not size or len(size) > 2 or identity != file_id.to_bytes(2, 'big') or len(access) != 3:
+            raise Unsupported()
+        structure = descriptor[0] & 7
+        if structure == 1:
+            kind, record_size, records = 0, 0, 0
+        elif structure in (2, 6) and len(descriptor) >= 5:
+            kind = 2 if structure == 2 else 1
+            record_size, records = int.from_bytes(descriptor[2:4], 'big'), descriptor[4]
+        else:
+            raise Unsupported()
+        arr = int.from_bytes(access[:2], 'big')
+        if arr != expected_arr:
+            raise Unsupported()
+        sw_arr, arr_fcp = read(192, arr, 0, 0, 15)
+        if sw_arr != b'\x90\x00':
+            raise Unsupported()
+        arr_fields = dict(_ber_items(dict(_ber_items(arr_fcp))[0x62]))
+        arr_descriptor = arr_fields[0x82]
+        if len(arr_descriptor) < 5 or arr_descriptor[0] & 7 != 2:
+            raise Unsupported()
+        sw_arr, rules = read(178, arr, access[2], 4, int.from_bytes(arr_descriptor[2:4], 'big'))
+        if sw_arr != b'\x90\x00':
+            raise Unsupported()
+        items = list(_ber_items(rules))
+        if len(items) % 2:
+            raise Unsupported()
+        security = [b'\x01\x00\x00'] * 5
+        assigned = 0
+        for (tag, modes), (condition_tag, condition) in zip(items[::2], items[1::2]):
+            if tag != 0x80 or len(modes) != 1:
+                raise Unsupported()
+            if assigned & modes[0]:
+                raise Unsupported()
+            assigned |= modes[0]
+            if condition_tag == 0x90 and not condition:
+                rule = b'\x00\x00\x00'
+            elif condition_tag == 0x97 and not condition:
+                rule = b'\x01\x00\x00'
+            elif condition_tag == 0xA4:
+                key = dict(_ber_items(condition))
+                if key.get(0x95) != b'\x08' or key.get(0x83) != b'\x0a':
+                    raise Unsupported()
+                rule = b'\x04\x08\x00'
+            else:
+                raise Unsupported()
+            for index, bit in enumerate((1, 2, 4, 8, 16)):
+                if modes[0] & bit:
+                    security[index] = rule
+        encoded = struct.pack('<HHBHH', int.from_bytes(size, 'big'), file_id, kind, record_size, records)
+        encoded += b''.join(security) + struct.pack('<H', len(fcp)) + fcp
+        return [(0x10, sw), (0x11, encoded)]
+
+    def read_record(self, tlvs):
+        if 0x10 in tlvs:
+            raise Unsupported()
+        if len(tlvs[0x03]) != 4:
+            raise Malformed()
+        record, length = struct.unpack('<HH', tlvs[0x03])
+        if not 1 <= record <= 255 or not 1 <= length <= 255:
+            raise Unsupported()
+        with self.file_access(tlvs) as (file_id, read):
+            sw, data = read(178, file_id, record, 4, length)
+        values = [(0x10, sw)]
+        if sw == b'\x90\x00':
+            values.append((0x11, struct.pack('<H', len(data)) + data))
+        return values
+
     def read_transparent(self, tlvs):
-        if tlvs[0x01] not in (b'\x00\x00', b'\x04\x00', b'\x06\x00') or tlvs[0x02] != b'\xe2\x2f\x02\x00\x3f' or 0x11 in tlvs:
+        if 0x11 in tlvs:
             raise Unsupported()
         if len(tlvs[0x03]) != 4:
             raise Malformed()
         offset, length = struct.unpack('<HH', tlvs[0x03])
         if offset > 0x7fff or not 1 <= length <= 255:
             raise Unsupported()
-        sw, data = self.crsm(176, 0x2FE2, offset >> 8, offset & 255, length)
+        with self.file_access(tlvs) as (file_id, read):
+            sw, data = read(176, file_id, offset >> 8, offset & 255, length)
         values = [(0x10, sw)]
         if sw == b'\x90\x00':
             values.append((0x11, struct.pack('<H', len(data)) + data))
