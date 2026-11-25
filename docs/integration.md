@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | CTL | 服务版本、客户端 ID 分配和释放、同步 | 单元测试，以及 wwan-go DMS 实际交互 |
 | DMS | 设备身份、射频状态和 LTE 能力查询 | 已通过 wwan-go 对连接的棒子进行只读查询；最大速率填零，硬件版本返回空字符串，表示尚无 AT 来源 |
-| UIM | 逻辑通道、APDU、IMS AKA、卡和卡槽状态，以及部分 SIM 文件的只读映射 | 通过 wwan-go 实机读取卡状态、卡槽、ICCID，列举 EF.DIR 应用并读取 USIM EF.AD；使用 Sigmo 相同的 euicc-go 库经 QMI 消息转译读取 EID 和配置清单；AKA 和 Sigmo 内 eSIM 管理尚未端到端验证 |
+| UIM | 逻辑通道、APDU、IMS AKA、卡和卡槽状态，以及部分 SIM 文件的只读映射 | 通过 wwan-go 实机读取卡状态、卡槽、ICCID，列举 EF.DIR 应用并读取 USIM EF.AD；通过 Sigmo 的 MCP 接口读取一个安全元件和六个配置；AKA 和 eSIM 写操作尚未端到端验证 |
 | NAS | 驻网和分组附着状态查询、无信号时的空信号信息 | wwan-go 实机状态查询成功；运营商、有效信号的测量值、频段、网络选择及事件待实现 |
 | WMS / Voice | 待实现 | 需要原始 PDU、短信生命周期、通知与 USSD |
 | WDS / WDA | 待实现 | 需要 IMS 和普通数据上下文、地址、P-CSCF、实际接口及断连 |
@@ -18,6 +18,8 @@
 
 当前卡状态来自 `AT+CPIN?` 和 `AT+CRSM` 读取的 EF.DIR，只有唯一 USIM 应用时才标记主应用。QMI 文件读取支持 MF 下的 EF.DIR、EF.ICCID、EF.ARR，以及唯一 USIM 应用的直接子文件；属性查询仅转换已识别的 EF.ARR 规则。ISIM、其他文件路径、复杂访问规则和卡状态变更事件仍待实现。未知 PIN 状态和重试次数保持未知；`AT+ZATR?` 和 `AT+ATR?` 均不支持。固件包含 `AT+ZCARDATR`，查询返回通知设置，启用通知未立即返回已有 ATR，实验后已恢复原设置。Sigmo 基于 ATR 分类 eUICC，因此即使逻辑通道可用，eSIM 功能仍不能视为已接通。
 
-当前工具环境的进程继承 `NoNewPrivs: 1`，使 `pkexec` 无法获得 root；已由用户在本机终端启动实验 WWAN 内核模块。Sigmo 读取 eSIM 安全元件失败，产品 AID 探测返回通用 QMI 错误，仍需确定 AT 错误的具体原因。设备上现有的原厂后台和用户态 IMS 均未停止或卸载。
+当前工具环境的进程继承 `NoNewPrivs: 1`，使 `pkexec` 无法获得 root；已由用户在本机终端启动实验 WWAN 内核模块。`CCHO` 把产品 AID 探测的卡响应折叠为 CME 15；改用 `ZSIM` 发送 MANAGE CHANNEL 和 SELECT 后，Sigmo 的只读接口已取得安全元件和配置清单。网页仍显示正在检测 SIM，因为尚未取得 ATR。设备上现有的原厂后台和用户态 IMS 均未停止或卸载。
+
+一次并发 QMI 诊断在发出临时逻辑通道的关闭命令后遇到 I/O 错误，无法确认该次关闭的结果；后续 Sigmo eSIM 只读查询成功。该实验入口不应与另一个直接 QMI 客户端并发使用。
 
 `scripts/experiment-bridge.sh` 为人工测试准备了临时启动和退出清理：从可提权的本机终端通过 `pkexec` 运行，加载当前内核编译的模块、启动桥接进程，并将新 QMI 节点交给启动者。实机已验证模块加载、端口创建和 Sigmo 发现。

@@ -30,12 +30,12 @@ class FakeAT:
 
     def at(self, command):
         self.commands.append(command)
-        if command.startswith('AT+CCHO='):
-            return '\r\n1\r\n\r\nOK\r\n'
         if command.startswith('AT+ZSIM='):
+            if command == 'AT+ZSIM=10,0070000001,0':
+                return '\r\n+ZSIM: 6,"019000",0\r\n\r\nOK\r\n'
+            if command == 'AT+ZSIM=8,00708001,0' or command.startswith('AT+ZSIM=') and bytes.fromhex(command.split(',')[1])[1:3] == b'\xa4\x04':
+                return '\r\n+ZSIM: 4,"9000",0\r\n\r\nOK\r\n'
             return '\r\n+ZSIM: 8,"12346A82",0\r\n\r\nOK\r\n'
-        if command == 'AT+CCHC=1':
-            return '\r\nOK\r\n'
         raise RuntimeError('failed')
 
 
@@ -84,6 +84,8 @@ class UIMTest(unittest.TestCase):
                 return [aid]
         class USIMAT(FakeAT):
             def at(self, command):
+                if command in ('AT+ZSIM=10,0070000001,0', 'AT+ZSIM=8,00708001,0') or command.startswith('AT+ZSIM=') and bytes.fromhex(command.split(',')[1])[1:3] == b'\xa4\x04':
+                    return super().at(command)
                 if not command.startswith('AT+ZSIM='):
                     return super().at(command)
                 self.commands.append(command)
@@ -109,7 +111,7 @@ class UIMTest(unittest.TestCase):
         self.assertEqual(struct.unpack('<HHBHH', attrs[0x11][:9]), (4, 0x6fad, 0, 0, 0))
         data = decode_response(translate(request(0x20, file_tlvs + [(3, b'\x00\x00\x04\x00')]), uim))[2]
         self.assertEqual(data[0x11], b'\x04\x00\x01\x02\x03\x04')
-        self.assertEqual(at.commands.count('AT+CCHC=1'), 2)
+        self.assertEqual(at.commands.count('AT+ZSIM=8,00708001,0'), 2)
         wrong_aid = b'\x04\x02\xa0\x00'
         result = translate(request(0x20, [(1, wrong_aid), *file_tlvs[1:], (3, b'\x00\x00\x04\x00')]), uim)
         self.assertEqual(decode_response(result)[2][2], struct.pack('<HH', 1, 94))
@@ -128,17 +130,33 @@ class UIMTest(unittest.TestCase):
         self.assertEqual(at.commands[-1], 'AT+ZSIM=8,81E29100,0')
         closed = translate(request(0x3F, [(1, b'\x01'), (0x11, b'\x01')]), uim)
         self.assertEqual(decode_response(closed)[2][2], b'\0\0\0\0')
-        self.assertEqual(at.commands[-1], 'AT+CCHC=1')
+        self.assertEqual(at.commands[-1], 'AT+ZSIM=8,00708001,0')
 
-    def test_channel_open_error_logs_code_without_card_data(self):
-        class FailingAT(FakeAT):
+    def test_vendor_apdu_manages_channel_and_preserves_missing_status(self):
+        class ManagedAT(FakeAT):
             def at(self, command):
-                raise RuntimeError('AT+CCHO="A000"\r\n+CME ERROR: 15')
-        with self.assertLogs(level='WARNING') as logs:
-            response = translate(request(0x42, [(1, b'\x01'), (0x10, b'\x02\xa0\x00')]), UIM(FailingAT()))
-        self.assertEqual(decode_response(response)[2][2], struct.pack('<HH', 1, 3))
-        self.assertIn('CME 15', logs.output[0])
-        self.assertNotIn('A000', logs.output[0])
+                self.commands.append(command)
+                apdu = bytes.fromhex(command.split(',')[1])
+                if apdu == bytes.fromhex('0070000001'):
+                    result = '019000'
+                elif apdu == bytes.fromhex('00708001'):
+                    result = '9000'
+                elif apdu[1] == 0xA4:
+                    result = '6A82' if apdu[5] == 0xFF else '610A'
+                else:
+                    raise AssertionError(command)
+                return f'+ZSIM: {len(result)},"{result}",0\r\nOK\r\n'
+        at = ManagedAT()
+        uim = UIM(at)
+        missing = translate(request(0x42, [(1, b'\x01'), (0x10, b'\x01\xff')]), uim)
+        self.assertEqual(decode_response(missing)[2][2], struct.pack('<HH', 1, 94))
+        self.assertFalse(uim.channels)
+        opened = translate(request(0x42, [(1, b'\x01'), (0x10, b'\x01\xa0')]), uim)
+        self.assertEqual(decode_response(opened)[2][0x10], b'\x01')
+        self.assertEqual(uim.channels, {1})
+        closed = translate(request(0x3F, [(1, b'\x01'), (0x11, b'\x01')]), uim)
+        self.assertEqual(decode_response(closed)[2][2], b'\0\0\0\0')
+        self.assertFalse(uim.channels)
 
     def test_failed_apdu_is_not_retried(self):
         class FailingAT(FakeAT):
@@ -221,6 +239,8 @@ class AuthenticateTest(unittest.TestCase):
     def test_authentication_get_response_and_status(self):
         class AuthAT(FakeAT):
             def at(self, command):
+                if command in ('AT+ZSIM=10,0070000001,0', 'AT+ZSIM=8,00708001,0') or command.startswith('AT+ZSIM=') and bytes.fromhex(command.split(',')[1])[1:3] == b'\xa4\x04':
+                    return super().at(command)
                 if command.startswith('AT+ZSIM='):
                     self.commands.append(command)
                     if command.startswith('AT+ZSIM=80,0188'):
@@ -232,5 +252,5 @@ class AuthenticateTest(unittest.TestCase):
         result = translate(request(0x34, [(1, b'\x00\x00'), (2, auth)]), UIM(at))
         values = decode_response(result)[2]
         self.assertEqual(values[0x11], b'\x04\x00\xDC\x00\xAA\xBB')
-        self.assertEqual(at.commands[-1], 'AT+CCHC=1')
+        self.assertEqual(at.commands[-1], 'AT+ZSIM=8,00708001,0')
         self.assertIn('AT+ZSIM=10,01C0000004,0', at.commands)

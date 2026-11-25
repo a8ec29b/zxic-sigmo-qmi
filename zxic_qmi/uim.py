@@ -1,6 +1,5 @@
 """QMI UIM logical-channel operations backed by the modem's AT interface."""
 import hashlib
-import logging
 import re
 import struct
 import threading
@@ -281,28 +280,37 @@ class UIM:
         aid = _length8(tlvs[0x10])
         if not aid or len(aid) > 32:
             raise Malformed()
-        try:
-            response = self.at.at('AT+CCHO="' + aid.hex().upper() + '"')
-        except RuntimeError as error:
-            match = re.search(r'\+CME ERROR:\s*(\d+)', str(error))
-            logging.warning('AT+CCHO failed: %s', f'CME {match.group(1)}' if match else 'transport or unspecified error')
-            raise
-        match = re.search(r'(?:^|\n)\s*(?:\+CCHO:\s*)?(\d+)\s*\r?\n', response)
-        if not match:
-            raise RuntimeError('AT+CCHO returned no channel')
-        channel = int(match.group(1))
+        response = self._exchange(0, b'\x00\x70\x00\x00\x01')
+        if response[-2:] != b'\x90\x00' or len(response) != 3:
+            raise RuntimeError('MANAGE CHANNEL failed')
+        channel = response[0]
         if not 1 <= channel <= 3 or channel in self.channels:
-            raise RuntimeError('AT+CCHO returned an unexpected channel')
+            raise RuntimeError('MANAGE CHANNEL returned an unexpected channel')
         self.channels.add(channel)
+        try:
+            command = b'\x00\xa4\x04\x00' + bytes([len(aid)]) + aid + b'\x00'
+            selected = self._exchange(channel, command)
+            if selected[-2:] == b'\x6a\x82':
+                raise Unsupported()
+            if selected[-2:] != b'\x90\x00' and selected[-2] not in (0x61, 0x9F):
+                raise RuntimeError('SELECT application failed')
+        except (RuntimeError, Unsupported):
+            self.close({0x11: bytes([channel])})
+            raise
         return [(0x10, bytes([channel]))]
 
     def close(self, tlvs):
         channel = _one(tlvs[0x11])
         if channel not in self.channels:
             raise Malformed()
-        self.at.at(f'AT+CCHC={channel}')
+        response = self._exchange(0, bytes([0, 0x70, 0x80, channel]))
+        if response[-2:] != b'\x90\x00':
+            raise RuntimeError('MANAGE CHANNEL close failed')
         self.channels.remove(channel)
         return []
+
+    def _exchange(self, channel, command):
+        return self.send({0x10: bytes([channel]), 0x02: struct.pack('<H', len(command)) + command})[0][1][2:]
 
     def send(self, tlvs):
         channel = _one(tlvs[0x10])
