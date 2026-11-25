@@ -2,7 +2,7 @@
 
 面向中兴微随身 Wi-Fi 的 Sigmo QMI 转译层，目前仍在开发，尚不能接入 Sigmo。
 
-当前代码包含 QMUX 和 CTL 基础处理、部分 DMS 查询，以及 UIM 逻辑通道和 APDU 的初步映射：`AT+CCHO`、`AT+CCHC` 和 `AT+ZSIM`。未经支持的操作返回 QMI NotSupported；AT 执行结果不明时不会重发 APDU。相关操作尚未在此转译层中实机验证。
+当前代码包含 QMUX 和 CTL 基础处理、部分 DMS 查询，以及 UIM 逻辑通道和 APDU 的初步映射：`AT+CCHO`、`AT+CCHC` 和 `AT+ZSIM`。未经支持的操作返回 QMI NotSupported；AT 执行结果不明时不会重发 APDU。已用 wwan-go 在实机验证身份查询和只读 eUICC 逻辑通道操作。
 
 目标环境是 Sigmo `2e94821b19919750461bf37290766b435b4f7b43`、wwan-go `v0.0.1`。Sigmo 会从 Linux sysfs 发现 QMI 设备，随后直接访问设备节点或使用 qmi-proxy；仓库包含基于 Linux WWAN 的实验性设备入口；该入口尚未加载和验证，还需要实现其他 QMI 服务和 IMS 数据路径。当前没有对设备或 Sigmo 部署任何更改。
 

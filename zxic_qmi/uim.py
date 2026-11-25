@@ -38,6 +38,11 @@ class UIM:
         self.channels = set()
         self.auth_attempts = set()
 
+    def shutdown(self):
+        with self.lock:
+            for channel in list(self.channels):
+                self.close({0x11: bytes([channel])})
+
     def request(self, message, tlvs):
         with self.lock:
             if message == 0x34:
