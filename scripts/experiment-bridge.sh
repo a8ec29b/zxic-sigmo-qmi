@@ -16,6 +16,7 @@ if [ ! -r "/sys/bus/usb/devices/$device/idVendor" ] ||
     exit 1
 fi
 
+modprobe wwan
 insmod "$project/kernel/zxic_wwan.ko"
 worker=
 cleanup() {
