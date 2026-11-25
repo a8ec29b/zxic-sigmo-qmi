@@ -19,3 +19,5 @@
 当前卡状态来自 `AT+CPIN?` 和 `AT+CRSM` 读取的 EF.DIR，只有唯一 USIM 应用时才标记主应用。QMI 文件读取支持 MF 下的 EF.DIR、EF.ICCID、EF.ARR，以及唯一 USIM 应用的直接子文件；属性查询仅转换已识别的 EF.ARR 规则。ISIM、其他文件路径、复杂访问规则和卡状态变更事件仍待实现。未知 PIN 状态和重试次数保持未知；`AT+ZATR?` 和 `AT+ATR?` 均不支持。固件包含 `AT+ZCARDATR`，查询返回通知设置，启用通知未立即返回已有 ATR，实验后已恢复原设置。Sigmo 基于 ATR 分类 eUICC，因此即使逻辑通道可用，eSIM 功能仍不能视为已接通。
 
 当前环境的提权进程继承 `NoNewPrivs: 1`，使 `pkexec` 无法获得 root，实验 WWAN 内核模块尚未加载。设备上现有的原厂后台和用户态 IMS 均未停止或卸载。
+
+`scripts/experiment-bridge.sh` 为人工测试准备了临时启动和退出清理：从可提权的本机终端通过 `pkexec` 运行，加载当前内核编译的模块、启动桥接进程，并将新 QMI 节点交给启动者。脚本已检查语法和模块版本，尚未完成实机加载验证。
