@@ -4,6 +4,7 @@ import signal
 
 from .control import Control
 from .dms import DMS
+from .nas import NAS
 from .qmux import translate
 from .uim import UIM
 from .usb_at import USBAT
@@ -16,12 +17,12 @@ def main():
     args = parser.parse_args()
     signal.signal(signal.SIGTERM, lambda *_: raise_exit())
     with USBAT(args.device) as at:
-        uim, dms, control = UIM(at), DMS(at), Control()
+        uim, dms, control, nas = UIM(at), DMS(at), Control(), NAS(at)
         try:
             with open(args.bridge, 'r+b', buffering=0) as bridge:
                 while True:
                     request = os.read(bridge.fileno(), 65536)
-                    response = translate(request, uim, dms, control)
+                    response = translate(request, uim, dms, control, nas)
                     os.write(bridge.fileno(), response)
         finally:
             uim.shutdown()

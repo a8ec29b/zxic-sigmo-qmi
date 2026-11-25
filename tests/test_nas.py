@@ -1,0 +1,39 @@
+import struct
+import unittest
+
+from zxic_qmi.nas import NAS
+from zxic_qmi.qmux import translate
+from test_uim import decode_response
+
+
+def nas_request():
+    body = struct.pack('<BHHH', 0, 7, 0x24, 0)
+    return struct.pack('<BHBBB', 1, len(body) + 5, 0, 3, 1) + body
+
+
+class FakeAT:
+    def __init__(self, cereg, cgatt):
+        self.responses = {'AT+CEREG?': cereg, 'AT+CGATT?': cgatt}
+
+    def at(self, command):
+        return self.responses[command]
+
+
+class NASTest(unittest.TestCase):
+    def test_roaming_registered_lte(self):
+        at = FakeAT('+CEREG: 2,5,"1234","1234567",7\r\nOK', '+CGATT: 1\r\nOK')
+        values = decode_response(translate(nas_request(), None, nas=NAS(at)))[2]
+        self.assertEqual(values[1], bytes([1, 0, 1, 2, 1, 8]))
+        self.assertEqual(values[0x10], b'\x00')
+        self.assertEqual(values[0x24], struct.pack('<H', 0x1234))
+        self.assertEqual(values[0x1D], struct.pack('<I', 0x1234567))
+
+    def test_searching_does_not_report_lte_service(self):
+        at = FakeAT('+CEREG: 2,2\r\nOK', '+CGATT: 0\r\nOK')
+        values = decode_response(translate(nas_request(), None, nas=NAS(at)))[2]
+        self.assertEqual(values[1], bytes([2, 0, 2, 0, 0]))
+        self.assertNotIn(0x10, values)
+
+
+if __name__ == '__main__':
+    unittest.main()

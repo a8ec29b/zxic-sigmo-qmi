@@ -6,11 +6,11 @@ from .uim import Malformed, Unsupported, _one
 
 class Control:
     def __init__(self):
-        self.clients = {2: set(), 11: set()}
+        self.clients = {2: set(), 3: set(), 11: set()}
 
     def request(self, message, tlvs):
         if message == 0x21:
-            versions = bytes([2]) + struct.pack('<BHHBHH', 2, 1, 0, 11, 1, 0)
+            versions = bytes([3]) + struct.pack('<BHHBHHBHH', 2, 1, 0, 3, 1, 0, 11, 1, 0)
             return [(1, versions)]
         if message == 0x22:
             service = _one(tlvs[1])

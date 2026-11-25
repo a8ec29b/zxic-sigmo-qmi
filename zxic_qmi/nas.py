@@ -1,0 +1,39 @@
+"""Selected QMI NAS queries backed by AT."""
+import csv
+import re
+import struct
+
+from .uim import Unsupported
+
+
+class NAS:
+    def __init__(self, at):
+        self.at = at
+
+    def request(self, message, tlvs):
+        if message != 0x24:
+            raise Unsupported()
+        registration = self.at.at('AT+CEREG?')
+        match = re.search(r'(?m)^\s*\+CEREG:\s*([^\r\n]+)', registration)
+        if not match:
+            raise RuntimeError('missing EPS registration response')
+        fields = next(csv.reader([match.group(1)], skipinitialspace=True))
+        if len(fields) < 2:
+            raise RuntimeError('invalid EPS registration response')
+        state = int(fields[1])
+        qmi_state = {0: 0, 1: 1, 2: 2, 3: 3, 4: 4, 5: 1}.get(state)
+        if qmi_state is None:
+            raise Unsupported()
+        attached = self.at.at('AT+CGATT?')
+        match = re.search(r'\+CGATT:\s*([01])', attached)
+        if not match:
+            raise RuntimeError('missing packet attachment response')
+        ps = 1 if match.group(1) == '1' else 2
+        radios = [8] if len(fields) > 4 and fields[4].strip() == '7' else []
+        values = [(1, bytes([qmi_state, 0, ps, 2 if state in (1, 5) else 0, len(radios), *radios]))]
+        if state in (1, 5):
+            values.append((0x10, bytes([0 if state == 5 else 1])))
+            if len(fields) > 3 and fields[2] and fields[3]:
+                values.append((0x24, struct.pack('<H', int(fields[2], 16))))
+                values.append((0x1D, struct.pack('<I', int(fields[3], 16))))
+        return values
