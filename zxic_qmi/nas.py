@@ -44,4 +44,14 @@ class NAS:
             if len(fields) > 3 and fields[2] and fields[3]:
                 values.append((0x24, struct.pack('<H', int(fields[2], 16))))
                 values.append((0x1D, struct.pack('<I', int(fields[3], 16))))
+            try:
+                operator = self.at.at('AT+COPS?')
+            except RuntimeError:
+                operator = ''
+            match = re.search(r'\+COPS:\s*\d+\s*,\s*2\s*,\s*"(\d{5,6})"', operator)
+            if match:
+                code = match.group(1)
+                mcc, mnc = int(code[:3]), int(code[3:])
+                values.append((0x12, struct.pack('<HHB', mcc, mnc, 0)))
+                values.append((0x27, struct.pack('<HHB', mcc, mnc, len(code) == 6)))
         return values

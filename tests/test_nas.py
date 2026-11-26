@@ -12,8 +12,8 @@ def nas_request():
 
 
 class FakeAT:
-    def __init__(self, cereg, cgatt):
-        self.responses = {'AT+CEREG?': cereg, 'AT+CGATT?': cgatt}
+    def __init__(self, cereg, cgatt, cops='+COPS: 0\r\nOK'):
+        self.responses = {'AT+CEREG?': cereg, 'AT+CGATT?': cgatt, 'AT+COPS?': cops}
 
     def at(self, command):
         return self.responses[command]
@@ -42,6 +42,20 @@ class NASTest(unittest.TestCase):
         values = decode_response(translate(nas_request(), None, nas=NAS(at)))[2]
         self.assertEqual(values[1], bytes([2, 0, 2, 0, 0]))
         self.assertNotIn(0x10, values)
+
+    def test_registered_numeric_operator_preserves_mnc_length(self):
+        for code, three_digits in [('31001', 0), ('310001', 1)]:
+            with self.subTest(code=code):
+                at = FakeAT('+CEREG: 2,1,"1234","1234567",7\r\nOK',
+                            '+CGATT: 1\r\nOK', f'+COPS: 0,2,"{code}",7\r\nOK')
+                values = dict(NAS(at).request(0x24, {}))
+                self.assertEqual(values[0x12], struct.pack('<HHB', 310, 1, 0))
+                self.assertEqual(values[0x27], struct.pack('<HHB', 310, 1, three_digits))
+
+    def test_operator_name_is_not_mistaken_for_numeric_plmn(self):
+        at = FakeAT('+CEREG: 2,1\r\nOK', '+CGATT: 1\r\nOK', '+COPS: 0,0,"310001",7\r\nOK')
+        values = dict(NAS(at).request(0x24, {}))
+        self.assertNotIn(0x12, values)
 
 
 if __name__ == '__main__':
