@@ -54,6 +54,7 @@ class UIMTest(unittest.TestCase):
         self.assertEqual(decode_response(translate(frame, uim))[2][2], struct.pack('<HH', 1, 94))
         observer = object.__new__(USBAT)
         observer.lines, observer.atr = b'', None
+        observer.sms_pending, observer.sms_event = False, None
         observer._observe(b'\r\n+ZCARDATR: "3B80')
         self.assertIsNone(observer.atr)
         with redirect_stdout(StringIO()):

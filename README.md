@@ -11,3 +11,5 @@
 内核模块可通过 `make -C /lib/modules/$(uname -r)/build M="$PWD/kernel" modules` 构建。`python3 -m zxic_qmi --device USB设备名` 是实验转译进程；在功能和设备接入验证完成前不应投入使用。
 
 需要在本机终端进行 Sigmo 发现测试时，可在仓库目录运行 `pkexec "$PWD/scripts/experiment-bridge.sh" 3-4`，将 `3-4` 换成实际 USB sysfs 设备名。脚本临时加载实验模块、启动转译进程，并把该 QMI 节点交给执行者访问；终端中按 Ctrl+C 会停止进程并尝试卸载模块。它尚未完成数据接口或所有 QMI 服务，不适用于日常使用。
+
+需要多次重启时，可在本机终端运行 `pkexec "$PWD/scripts/bridge-supervisor.py" 3-4` 并保持终端打开。管理器以 root 启动本工作区的实验桥，控制接口只允许启动它的用户请求状态和重启：`scripts/bridge-control.py status`、`scripts/bridge-control.py restart`。桥日志位于 `/run/user/<用户ID>/zxic-sigmo-qmi-bridge.log`；在管理器终端按 Ctrl+C 会停止桥并退出。

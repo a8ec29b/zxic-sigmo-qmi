@@ -11,6 +11,7 @@ class ATRTest(unittest.TestCase):
     def test_get_atr_queries_current_value_and_discards_old_value(self):
         at = object.__new__(USBAT)
         at.lock, at.lines, at.atr, at.stk_event = threading.Lock(), b'', b'old', None
+        at.sms_event, at.sms_pending = None, False
 
         def query(command):
             self.assertEqual(command, 'AT+ZCARDATR?')
@@ -25,6 +26,7 @@ class ATRTest(unittest.TestCase):
     def test_queries_atr_after_enabling_notifications(self):
         at = object.__new__(USBAT)
         at.atr, at.lines, at.stk_event = None, b'', None
+        at.sms_event, at.sms_pending = None, False
         commands = []
 
         def command(value):
@@ -42,6 +44,15 @@ class ATRTest(unittest.TestCase):
         self.assertEqual(commands, ['AT+ZCARDATR?', 'AT+ZCARDATR=1', 'AT+ZCARDATR?'])
         self.assertEqual(at.atr, bytes.fromhex('3B80812F82AC'))
         thread.return_value.start.assert_called_once()
+
+    def test_sms_notifications_survive_split_usb_reads(self):
+        at = object.__new__(USBAT)
+        at.lines, at.stk_event, at.sms_pending = b'', None, False
+        events = []
+        at.sms_event = events.append
+        at._observe(b'\r\n+CMT: ,4\r\n0001')
+        at._observe(b'020304\r\n+CMTI: "SM",7\r\n')
+        self.assertEqual(events, [('direct', bytes.fromhex('0001020304')), ('stored', '+CMTI: "SM",7')])
 
 
 if __name__ == '__main__':

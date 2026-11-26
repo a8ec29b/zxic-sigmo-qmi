@@ -17,7 +17,7 @@ usb.libusb_bulk_transfer.argtypes = [ptr,c.c_ubyte,ptr,c.c_int,c.POINTER(c.c_int
 class USBAT:
     def __init__(self, device):
         self.path=pathlib.Path('/sys/bus/usb/devices')/device; self.ctx=ptr(); self.handle=ptr(); self.channel=0; self.lock=threading.Lock(); self.port=3 if (self.path/'idProduct').read_text().strip() == '0536' else 4
-        self.atr=None; self.lines=b''; self.atr_mode=None; self.monitor_stop=threading.Event(); self.monitor=None; self.stk_event=None
+        self.atr=None; self.lines=b''; self.atr_mode=None; self.monitor_stop=threading.Event(); self.monitor=None; self.stk_event=None; self.sms_event=None; self.sms_pending=False
     def __enter__(self):
         if usb.libusb_init(c.byref(self.ctx)) != 0: raise RuntimeError('无法初始化 USB')
         bus=int((self.path/'busnum').read_text()); address=int((self.path/'devnum').read_text())
@@ -56,6 +56,16 @@ class USBAT:
         self.lines+=data
         while b'\n' in self.lines:
             line,self.lines=self.lines.split(b'\n',1)
+            line=line.strip()
+            if self.sms_pending and re.fullmatch(rb'[0-9a-fA-F]+', line) and len(line)%2 == 0:
+                self.sms_pending=False
+                if self.sms_event: self.sms_event(('direct', bytes.fromhex(line.decode('ascii'))))
+                continue
+            if line.startswith(b'+CMT:'):
+                self.sms_pending=True
+                continue
+            if line.startswith(b'+CMTI:') and self.sms_event:
+                self.sms_event(('stored', line.decode('ascii')))
             if line.strip().startswith((b'+ZUPCI:', b'+ZUEND:')) and self.stk_event:
                 self.stk_event(line.strip().decode('ascii'))
             match=re.fullmatch(rb'\s*\+ZCARDATR:\s*(?:[01]\s*,\s*)?"([0-9a-fA-F]+)"\s*',line)
@@ -96,6 +106,23 @@ class USBAT:
             if b'\r\nOK\r\n' in out or b'ERROR' in out: break
         text=out.decode('ascii','replace')
         if 'ERROR' in text or '\r\nOK\r\n' not in text: raise RuntimeError('设备命令失败：'+text.strip())
+        return text
+    def _at_pdu(self, command, pdu):
+        def write(data):
+            wire=c.create_string_buffer(data); n=c.c_int()
+            rc=usb.libusb_bulk_transfer(self.handle,self.port,wire,len(data),c.byref(n),2000)
+            if rc or n.value != len(data): raise RuntimeError('USB 短信写入失败：'+str(rc))
+        write((command+'\r').encode())
+        out=b''; deadline=time.monotonic()+10
+        while time.monotonic()<deadline and b'>' not in out and b'ERROR' not in out:
+            out+=self.read(500)
+        if b'>' not in out: raise RuntimeError('设备未提供短信输入提示：'+out.decode('ascii','replace').strip())
+        write(pdu.hex().upper().encode()+b'\x1a')
+        out=b''; deadline=time.monotonic()+120
+        while time.monotonic()<deadline and b'\r\nOK\r\n' not in out and b'ERROR' not in out:
+            out+=self.read(500)
+        text=out.decode('ascii','replace')
+        if 'ERROR' in text or '\r\nOK\r\n' not in text: raise RuntimeError('设备短信发送结果不明：'+text.strip())
         return text
     def apdu(self, apdu):
         data=apdu.hex().upper(); result=self.at(f'AT+CSIM={len(data)},{data},0')

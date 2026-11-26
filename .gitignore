@@ -7,3 +7,4 @@ kernel/*.mod.c
 kernel/.*.cmd
 kernel/Module.symvers
 kernel/modules.order
+state/

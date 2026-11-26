@@ -6,9 +6,10 @@ from .qmux import Request, translate
 
 
 class Dispatcher:
-    def __init__(self, uim, dms, control, nas, clock=time.monotonic, cat=None):
+    def __init__(self, uim, dms, control, nas, clock=time.monotonic, cat=None, wms=None):
         self.uim, self.dms, self.control, self.nas = uim, dms, control, nas
         self.cat = cat
+        self.wms = wms
         self.clock = clock
         self.queue = []
         self.pending = None
@@ -34,7 +35,7 @@ class Dispatcher:
                 if index is None:
                     break
             frame, req = self.queue.pop(index)
-            response = translate(frame, self.uim, self.dms, self.control, self.nas, self.cat)
+            response = translate(frame, self.uim, self.dms, self.control, self.nas, self.cat, self.wms)
             replies.append(response)
             if self.pending is not None:
                 self.pending, self.deadline = None, None

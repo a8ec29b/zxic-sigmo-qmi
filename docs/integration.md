@@ -8,11 +8,15 @@
 | DMS | 设备身份、射频状态和 LTE 能力查询 | 已通过 wwan-go 对连接的棒子进行只读查询；最大速率填零，硬件版本返回空字符串，表示尚无 AT 来源 |
 | UIM | 逻辑通道、APDU、IMS AKA、卡和卡槽状态，以及部分 SIM 文件的只读映射 | 通过 wwan-go 实机读取卡状态、卡槽、ICCID，列举 EF.DIR 应用并读取 USIM EF.AD；通过 Sigmo 的 MCP 接口读取安全元件及配置，验证昵称修改和恢复、下载测试配置及切换配置往返；AKA 和配置删除尚未端到端验证 |
 | NAS | 驻网和分组附着状态查询、无信号时的空信号信息 | wwan-go 实机状态查询成功；运营商、有效信号的测量值、频段、网络选择及事件待实现 |
-| WMS / Voice | 待实现 | 需要原始 PDU、短信生命周期、通知与 USSD |
+| WMS | 部分实现 | SIM 存储查询、设备 PDU 存储、发送和到达事件已映射；事件订阅及空存储同步已实机启动，真实短信收发、长短信和与厂商后台并存仍待验证 |
+| Voice | 待实现 | 需要 USSD 等请求的映射 |
 | WDS / WDA | 待实现 | 需要 IMS 和普通数据上下文、地址、P-CSCF、实际接口及断连 |
-| IMSA / IMSS / CAT | 待实现 | 需要对照 Sigmo 实际请求和设备能力 |
+| CAT | 部分实现 | 用户已在 eSTK.me 卡上验证所有 STK 功能，包括输入提交；其他卡的主动命令覆盖仍有待验证 |
+| IMSA / IMSS | 待实现 | 需要对照 Sigmo 实际请求和设备能力 |
 
 棒子的 `zte_ufi` 进程会处理并删除基带短信，原厂数据库可能成为短信接收的实际来源。现有 ZXW-Sigmo 的管理接口可以读取和删除原厂数据库中的短信；但其文本记录与 WMS 所需原始 PDU 并不天然等价，长短信、编码、状态及转移确认均需进一步核对。不能在新通路可靠工作之前停止接收方或清空短信。
+
+WMS 的 SIM 存储通过 `CMGF`、`CPMS="SM"`、`CMGL`、`CMGR` 和 `CMGD` 访问。设备的 `CPMS=?` 虽列出 `ME`，实机选择 `ME` 的单参数和三参数形式均返回 `+CMS ERROR: 321`。因此 QMI 设备存储使用项目内 `state/wms.sqlite3` 持久保存原始 PDU，收到 `+CMT` 时先保存再通知 Sigmo；这份存储不包含原厂数据库中的历史短信。订阅时设置 `CNMI=2,2,0,0,0`，正常取消订阅或退出时恢复之前的设置；设备是否会发出对应通知、原厂进程是否会竞争、异常中止时的状态恢复均需实测。短信发送使用 PDU 模式 `CMGS`，尚未用联网卡验证。AT 读取和列表操作可能改变 SIM 短信的已读状态。
 
 棒内当前运行 `/tmp/zxct-ims --webui`。它需要在 Sigmo IMS 路径实际接管后移除；`zxic-chnct-ims/deploy/uninstall-autostart.sh` 记录了其安装入口及卸载行为。旧项目已有 `AT+ZPDPACT` 激活 IMS、`AT+ZSIM` 鉴权和设备端 IPv6 转发的实验结果，但不能把 ECM 或 TUN 直接视作 QMAP。Sigmo 的 VoLTE QMI 路径要求相应数据接口和 mux 语义，需一并实现并验证。
 
@@ -26,7 +30,7 @@
 
 STK 探测中，向 `ZSIM` 发送与 Sigmo 相同的终端能力配置后，卡的 STATUS 返回过 `9145`；紧接着 FETCH 通过 `ZSIM` 和 `CSIM` 均返回 `6700`。同时设备发出 `+ZUPCI`，其中包含 estkme 的 SET UP MENU 和五个菜单项。向 `ZSIM` 发送标准 Menu Selection Envelope 选择 Tools 后，返回 `91A8` 并产生 SELECT ITEM 的 `+ZUPCI`；对该菜单发送标准终端响应选择 Debug Info 后返回 `9185`，设备继续发出两条包含实际文本的 DISPLAY TEXT `+ZUPCI`。已观察到 `+ZUEND` 会与这些事件交错。固件另有 `ZUTP`、`ZUTR` 和 `ZUEC`；其中 `AT+ZUTR=?` 和 `AT+ZUEC=?` 返回支持范围，但具体参数和终端响应归属尚需核实。当前还不能据此声称 CAT 已实现或所有 STK 命令可用。
 
-实验性 CAT 转译支持观察到的菜单与显示文本，用户已在 Sigmo 中反复进入菜单，并成功通过 Tools → Debug Info 查看卡返回的信息。Tools → Service Code 产生的 `+ZUPCI: 35` 是 GET INPUT，包含文本和输入长度；转译后 Sigmo 成功显示输入框，取消后可以反复重新打开菜单和输入框。输入提交、其他尚未观察的主动命令、菜单可选属性和 `+ZUEND` 的语义仍待实现或验证，因此不能认为 STK 兼容已完成。
+实验性 CAT 转译支持观察到的菜单、显示文本和输入。用户已在 Sigmo 中反复进入菜单，并通过 Tools → Debug Info 查看卡返回的信息；Tools → Service Code 的 GET INPUT 显示、取消和输入提交均已通过实机验证。用户确认 eSTK.me 卡的所有 STK 功能均已验证通过。其他卡可能使用尚未观察的主动命令和菜单可选属性；`+ZUEND` 的语义也尚未核实。
 
 当前桥将 Sigmo 请求的终端能力配置原样发给卡，但只转译上述已观察的主动命令；未识别的通知会记录警告并丢弃，可能使卡等待响应。需要查明设备对主动命令和 `+ZUEND` 的响应归属，补齐命令或正确限制能力后，才能依赖其他 STK 功能。
 

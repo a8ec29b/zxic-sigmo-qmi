@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""Run the experimental bridge under a locally controlled supervisor."""
+import json
+import os
+from pathlib import Path
+import signal
+import socket
+import stat
+import struct
+import subprocess
+import sys
+
+
+class Supervisor:
+    def __init__(self, script, device, log):
+        self.script, self.device, self.log = script, device, log
+        self.child = None
+
+    def status(self):
+        return {'running': self.child is not None and self.child.poll() is None,
+                'pid': self.child.pid if self.child is not None else None,
+                'exit_code': self.child.poll() if self.child is not None else None}
+
+    def start(self):
+        self.child = subprocess.Popen([str(self.script), self.device], stdout=self.log,
+                                      stderr=subprocess.STDOUT, start_new_session=True)
+        return self.status()
+
+    def stop(self):
+        if self.child is not None and self.child.poll() is None:
+            self.child.terminate()
+            self.child.wait(timeout=30)
+
+    def restart(self):
+        self.stop()
+        return self.start()
+
+
+def main():
+    if os.geteuid() != 0 or 'PKEXEC_UID' not in os.environ or len(sys.argv) != 2:
+        raise SystemExit('用法: pkexec scripts/bridge-supervisor.py USB设备名')
+    uid = int(os.environ['PKEXEC_UID'])
+    runtime = Path('/run/user') / str(uid)
+    if not runtime.is_dir() or runtime.stat().st_uid != uid:
+        raise SystemExit('用户运行时目录不可用')
+    endpoint = runtime / 'zxic-sigmo-qmi-bridge.sock'
+    logpath = runtime / 'zxic-sigmo-qmi-bridge.log'
+    if endpoint.exists() or endpoint.is_symlink():
+        if not stat.S_ISSOCK(endpoint.lstat().st_mode):
+            raise SystemExit('控制路径已被占用')
+        probe = socket.socket(socket.AF_UNIX)
+        try:
+            probe.connect(str(endpoint))
+        except ConnectionRefusedError:
+            endpoint.unlink()
+        else:
+            raise SystemExit('桥接管理器已经运行')
+        finally:
+            probe.close()
+    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW
+    fd = os.open(logpath, flags, 0o600)
+    os.fchown(fd, uid, -1)
+    os.fchmod(fd, 0o600)
+    script = Path(__file__).resolve().parent / 'experiment-bridge.sh'
+    stopping = False
+
+    def stop_signal(_number, _frame):
+        nonlocal stopping
+        stopping = True
+
+    signal.signal(signal.SIGTERM, stop_signal)
+    signal.signal(signal.SIGINT, stop_signal)
+    with os.fdopen(fd, 'a', buffering=1) as log, socket.socket(socket.AF_UNIX) as server:
+        server.bind(str(endpoint))
+        os.chown(endpoint, uid, -1)
+        os.chmod(endpoint, 0o600)
+        server.listen(4)
+        server.settimeout(1)
+        supervisor = Supervisor(script, sys.argv[1], log)
+        try:
+            supervisor.start()
+            print(f'桥接管理器运行中；日志: {logpath}；按 Ctrl+C 停止。', flush=True)
+            while not stopping:
+                try:
+                    connection, _ = server.accept()
+                except TimeoutError:
+                    continue
+                with connection:
+                    _pid, peer_uid, _gid = struct.unpack('3i', connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+                    if peer_uid != uid:
+                        continue
+                    connection.settimeout(5)
+                    try:
+                        command = connection.recv(128).decode('ascii').strip()
+                        if command == 'status':
+                            result = supervisor.status()
+                        elif command == 'restart':
+                            result = supervisor.restart()
+                        else:
+                            result = {'error': 'unsupported command'}
+                        connection.sendall((json.dumps(result) + '\n').encode())
+                    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+                        try:
+                            connection.sendall((json.dumps({'error': str(error)}) + '\n').encode())
+                        except OSError:
+                            pass
+        finally:
+            try:
+                supervisor.stop()
+            finally:
+                endpoint.unlink(missing_ok=True)
+
+
+if __name__ == '__main__':
+    main()

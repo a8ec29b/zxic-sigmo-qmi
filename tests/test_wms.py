@@ -1,0 +1,117 @@
+import struct
+import threading
+import tempfile
+import unittest
+from pathlib import Path
+
+from zxic_qmi.control import Control
+from zxic_qmi.qmux import translate
+from zxic_qmi.wms import WMS
+
+
+def request(service, message, values=()):
+    payload = b''.join(struct.pack('<BH', tag, len(value)) + value for tag, value in values)
+    body = struct.pack('<BHHH', 0, 3, message, len(payload)) + payload
+    return struct.pack('<BHBBB', 1, len(body) + 5, 0, service, 1) + body
+
+
+def response(frame):
+    data, result = frame[13:], {}
+    while data:
+        tag, size = struct.unpack_from('<BH', data)
+        result[tag], data = data[3:3 + size], data[3 + size:]
+    return result
+
+
+class FakeAT:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.commands = []
+
+    def _at(self, command):
+        self.commands.append(command)
+        if command == 'AT+CNMI?':
+            return '\r\n+CNMI: 1,1,0,0,0\r\n\r\nOK\r\n'
+        if command == 'AT+CMGL=4':
+            return '\r\n+CMGL: 7,0,,4\r\n0001020304\r\n+CMGL: 9,3,,2\r\n000102\r\n\r\nOK\r\n'
+        if command == 'AT+CMGR=7':
+            return '\r\n+CMGR: 0,,4\r\n0001020304\r\n\r\nOK\r\n'
+        return '\r\nOK\r\n'
+
+    def _at_pdu(self, command, pdu):
+        self.commands.append((command, pdu))
+        return '\r\n+CMGS: 31\r\n\r\nOK\r\n'
+
+
+class WMSTest(unittest.TestCase):
+    def setUp(self):
+        self.at = FakeAT()
+        self.wms = WMS(self.at)
+
+    def send(self, message, values):
+        return response(translate(request(5, message, values), None, wms=self.wms))
+
+    def test_lists_and_filters_stored_messages(self):
+        result = self.send(0x31, [(1, b'\x00'), (0x11, b'\x01')])
+        self.assertEqual(result[1], struct.pack('<IIBIB', 2, 7, 1, 9, 2))
+        self.assertEqual(self.at.commands, ['AT+CMGF=0', 'AT+CPMS="SM"', 'AT+CMGL=4'])
+        result = self.send(0x31, [(1, b'\x01'), (0x10, b'\x02')])
+        self.assertEqual(result[1], struct.pack('<I', 0))
+
+    def test_read_preserves_pdu_and_message_status(self):
+        result = self.send(0x22, [(1, b'\x00' + struct.pack('<I', 7)), (0x10, b'\x01')])
+        self.assertEqual(result[1], bytes.fromhex('010605000001020304'))
+
+    def test_delete_requires_specific_index(self):
+        result = self.send(0x24, [(1, b'\x00'), (0x10, struct.pack('<I', 9))])
+        self.assertEqual(result[2], b'\0\0\0\0')
+        self.assertEqual(self.at.commands[-1], 'AT+CMGD=9')
+        result = self.send(0x24, [(1, b'\x01')])
+        self.assertEqual(result[2], struct.pack('<HH', 1, 94))
+
+    def test_send_keeps_smsc_and_uses_tpdu_length(self):
+        pdu = bytes.fromhex('02912101020304')
+        result = self.send(0x20, [(1, b'\x06' + struct.pack('<H', len(pdu)) + pdu)])
+        self.assertEqual(result[1], struct.pack('<H', 31))
+        self.assertEqual(self.at.commands, ['AT+CMGF=0', ('AT+CMGS=4', pdu)])
+
+    def test_virtual_device_store_write_read_list_and_delete(self):
+        pdu = bytes.fromhex('00010203')
+        raw = b'\x01\x06' + struct.pack('<H', len(pdu)) + pdu
+        index = self.send(0x21, [(1, raw), (0x10, b'\x03')])[1]
+        self.assertEqual(self.send(0x31, [(1, b'\x01')])[1], struct.pack('<I', 1) + index + b'\x03')
+        self.assertEqual(self.send(0x22, [(1, b'\x01' + index)])[1], b'\x03\x06\x04\x00' + pdu)
+        self.assertEqual(self.send(0x24, [(1, b'\x01'), (0x10, index)])[2], b'\0\0\0\0')
+        self.assertEqual(self.send(0x31, [(1, b'\x01')])[1], struct.pack('<I', 0))
+
+    def test_events_and_original_cnmi_are_restored(self):
+        result = self.send(1, [(0x10, b'\x01')])
+        self.assertEqual(result[2], b'\0\0\0\0')
+        self.at.sms_event(('direct', bytes.fromhex('00010203')))
+        self.at.sms_event(('stored', '+CMTI: "SM",7'))
+        frames = self.wms.process_notifications()
+        self.assertEqual(len(frames), 2)
+        self.assertEqual(response(frames[0])[0x10], bytes.fromhex('0101000000'))
+        self.assertEqual(self.send(0x22, [(1, bytes.fromhex('0101000000'))])[1], bytes.fromhex('0106040000010203'))
+        self.assertEqual(response(frames[1])[0x10], bytes.fromhex('0007000000'))
+        self.send(1, [(0x10, b'\x00')])
+        self.assertEqual(self.at.commands[-1], 'AT+CNMI=1,1,0,0,0')
+        self.assertIn(5, Control(wms=self.wms).clients)
+
+    def test_device_store_survives_restarting_bridge(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = str(Path(directory) / 'wms.sqlite3')
+            first = WMS(FakeAT(), database)
+            pdu = bytes.fromhex('00010203')
+            index = first.request(1, 0x21, {1: b'\x01\x06\x04\x00' + pdu})[0][1]
+            first.shutdown()
+            second = WMS(FakeAT(), database)
+            try:
+                value = second.request(1, 0x22, {1: b'\x01' + index})[0][1]
+                self.assertEqual(value, b'\x03\x06\x04\x00' + pdu)
+            finally:
+                second.shutdown()
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,5 +1,6 @@
 """QMUX request parsing and UIM response encoding."""
 import struct
+import logging
 from dataclasses import dataclass
 
 from .uim import Malformed, Unsupported
@@ -45,7 +46,7 @@ class Request:
         return struct.pack('<BHBBB', 1, len(body) + 5, 0x80, self.service, self.client) + body
 
 
-def translate(frame, uim, dms=None, control=None, nas=None, cat=None):
+def translate(frame, uim, dms=None, control=None, nas=None, cat=None, wms=None):
     request = Request.parse(frame)
     try:
         if request.service == 0 and control is not None:
@@ -58,6 +59,8 @@ def translate(frame, uim, dms=None, control=None, nas=None, cat=None):
             values = dms.request(request.message, request.tlvs)
         elif request.service == 0x0A and cat is not None:
             values = cat.request(request.client, request.message, request.tlvs)
+        elif request.service == 0x05 and wms is not None:
+            values = wms.request(request.client, request.message, request.tlvs)
         else:
             raise Unsupported()
         return request.response(values)
@@ -65,5 +68,6 @@ def translate(frame, uim, dms=None, control=None, nas=None, cat=None):
         return request.response(error=1)
     except Unsupported:
         return request.response(error=94)
-    except RuntimeError:
+    except RuntimeError as error:
+        logging.warning('QMI service 0x%02x message 0x%04x: %s', request.service, request.message, error)
         return request.response(error=3)
