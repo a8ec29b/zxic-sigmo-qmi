@@ -28,6 +28,8 @@ WMS 的 SIM 存储通过 `CMGF`、`CPMS="SM"`、`CMGL`、`CMGR` 和 `CMGD` 访�
 
 更换 estkme 卡后，配置清单较长，卡返回 `61xx` 的分段响应时，其他 SIM 查询曾覆盖后续 `GET RESPONSE` 的内容，导致 Sigmo 解析失败。桥接现在暂缓其他 QMI 请求，优先处理同一客户端和逻辑通道的续读；若两秒内没有续读则释放队列。更新后 Sigmo 已完整读取这张卡的七个配置。此调度只覆盖本桥的 QMI 请求，不能阻止固件或其他 USB 接口并发访问卡。实体换卡曾使旧 USB 句柄失效，重启桥接后恢复；热插拔自动恢复仍待实现。
 
+Sigmo 曾反复将 ICCID 显示为空后恢复。耗时诊断中，后台通知线程以 200 毫秒超时持有 AT 锁，SIM 文件属性和读取请求分别多次耗时约 1.3 秒和 0.8 秒；缩短后台读取超时至 20 毫秒后，约一分钟的观察窗口内未再出现超过 0.5 秒的请求，也未再观察到 ICCID 清空。仍需更长时间及卡切换场景验证；修改后 STK 和短信通知也需进一步实机回归。
+
 STK 探测中，向 `ZSIM` 发送与 Sigmo 相同的终端能力配置后，卡的 STATUS 返回过 `9145`；紧接着 FETCH 通过 `ZSIM` 和 `CSIM` 均返回 `6700`。同时设备发出 `+ZUPCI`，其中包含 estkme 的 SET UP MENU 和五个菜单项。向 `ZSIM` 发送标准 Menu Selection Envelope 选择 Tools 后，返回 `91A8` 并产生 SELECT ITEM 的 `+ZUPCI`；对该菜单发送标准终端响应选择 Debug Info 后返回 `9185`，设备继续发出两条包含实际文本的 DISPLAY TEXT `+ZUPCI`。已观察到 `+ZUEND` 会与这些事件交错。固件另有 `ZUTP`、`ZUTR` 和 `ZUEC`；其中 `AT+ZUTR=?` 和 `AT+ZUEC=?` 返回支持范围，但具体参数和终端响应归属尚需核实。当前还不能据此声称 CAT 已实现或所有 STK 命令可用。
 
 实验性 CAT 转译支持观察到的菜单、显示文本和输入。用户已在 Sigmo 中反复进入菜单，并通过 Tools → Debug Info 查看卡返回的信息；Tools → Service Code 的 GET INPUT 显示、取消和输入提交均已通过实机验证。用户确认 eSTK.me 卡的所有 STK 功能均已验证通过。其他卡可能使用尚未观察的主动命令和菜单可选属性；`+ZUEND` 的语义也尚未核实。

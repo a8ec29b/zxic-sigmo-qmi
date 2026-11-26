@@ -87,7 +87,7 @@ class USBAT:
     def _monitor_atr(self):
         while not self.monitor_stop.wait(0.05):
             with self.lock:
-                self.read(200)
+                self.read(20)
     def at(self,command):
         with self.lock:
             return self._at(command)
