@@ -40,6 +40,8 @@ class FakeAT:
 
     def _at_pdu(self, command, pdu):
         self.commands.append((command, pdu))
+        if command.startswith('AT+CMGW='):
+            return '\r\n+CMGW: 7\r\n\r\nOK\r\n'
         return '\r\n+CMGS: 31\r\n\r\nOK\r\n'
 
 
@@ -83,6 +85,18 @@ class WMSTest(unittest.TestCase):
         self.assertEqual(self.send(0x22, [(1, b'\x01' + index)])[1], b'\x03\x06\x04\x00' + pdu)
         self.assertEqual(self.send(0x24, [(1, b'\x01'), (0x10, index)])[2], b'\0\0\0\0')
         self.assertEqual(self.send(0x31, [(1, b'\x01')])[1], struct.pack('<I', 0))
+
+    def test_sim_store_writes_sent_and_unsent_pdu(self):
+        pdu = bytes.fromhex('0011000A9121436587090000AA0141')
+        raw = b'\x00\x06' + struct.pack('<H', len(pdu)) + pdu
+        for qmi_tag, at_status in ((2, 3), (3, 2)):
+            with self.subTest(qmi_tag=qmi_tag):
+                self.at.commands.clear()
+                result = self.send(0x21, [(1, raw), (0x10, bytes([qmi_tag]))])
+                self.assertEqual(result[1], struct.pack('<I', 7))
+                self.assertEqual(self.at.commands, ['AT+CMGF=0', 'AT+CPMS="SM","SM","SM"',
+                                                    (f'AT+CMGW=14,{at_status}', pdu)])
+        self.assertEqual(self.send(0x21, [(1, raw), (0x10, b'\x01')])[2], struct.pack('<HH', 1, 94))
 
     def test_events_and_original_cnmi_are_restored(self):
         result = self.send(1, [(0x10, b'\x01')])

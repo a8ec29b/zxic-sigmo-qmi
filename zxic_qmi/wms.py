@@ -23,6 +23,13 @@ def _mode(tlvs, tag):
         raise Unsupported()
 
 
+def _tpdu_length(pdu):
+    length = len(pdu) - 1 - pdu[0]
+    if length <= 0:
+        raise Malformed()
+    return length
+
+
 def _messages(response):
     lines = response.splitlines()
     messages = []
@@ -133,9 +140,7 @@ class WMS:
             if value[0] != 6 or len(tlvs) != 1:
                 raise Unsupported()
             pdu = value[3:]
-            tpdu_length = len(pdu) - 1 - pdu[0]
-            if tpdu_length <= 0:
-                raise Malformed()
+            tpdu_length = _tpdu_length(pdu)
             with self.at.lock:
                 self.at._at('AT+CMGF=0')
                 result = self.at._at_pdu(f'AT+CMGS={tpdu_length}', pdu)
@@ -147,12 +152,26 @@ class WMS:
             value = tlvs[1]
             if len(value) < 5 or len(value) != 4 + int.from_bytes(value[2:4], 'little'):
                 raise Malformed()
-            if _storage(value[:1]) != 1 or value[1] != 6:
+            storage = _storage(value[:1])
+            if value[1] != 6 or any(key not in (1, 0x10) for key in tlvs):
                 raise Unsupported()
             tag = _one(tlvs[0x10]) if 0x10 in tlvs else 3
             if tag not in TAGS.values():
                 raise Malformed()
-            return [(1, struct.pack('<I', self._store(tag, value[4:])))]
+            pdu = value[4:]
+            if storage == 1:
+                return [(1, struct.pack('<I', self._store(tag, pdu)))]
+            if tag not in (2, 3):
+                raise Unsupported()
+            length = _tpdu_length(pdu)
+            with self.at.lock:
+                self._command('AT+CMGF=0')
+                self._command('AT+CPMS="SM","SM","SM"')
+                result = self.at._at_pdu(f'AT+CMGW={length},{TAGS[tag]}', pdu)
+            match = re.search(r'\+CMGW:\s*(\d+)', result)
+            if not match:
+                raise RuntimeError('SMS write response missing storage index')
+            return [(1, struct.pack('<I', int(match.group(1))))]
         if message == 0x31:
             storage = _storage(tlvs[1])
             _mode(tlvs, 0x11)
