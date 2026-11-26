@@ -22,7 +22,7 @@ class NAS:
         if message != 0x24:
             raise Unsupported()
         registration = self.at.at('AT+CEREG?')
-        match = re.search(r'(?m)^\s*\+CEREG:\s*([^\r\n]+)', registration)
+        match = re.search(r'(?m)^\s*\+CEREG:\s*(\d+\s*,\s*\d+(?:\s*,[^\r\n]*)?)\s*$', registration)
         if not match:
             raise RuntimeError('missing EPS registration response')
         fields = next(csv.reader([match.group(1)], skipinitialspace=True))

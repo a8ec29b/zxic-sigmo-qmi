@@ -43,6 +43,13 @@ class NASTest(unittest.TestCase):
         self.assertEqual(values[1], bytes([2, 0, 2, 0, 0]))
         self.assertNotIn(0x10, values)
 
+    def test_registration_ignores_unsolicited_single_field_line(self):
+        at = FakeAT('+CEREG: 2\r\n+CEREG: 2,5,"1234","1234567",7\r\nOK',
+                    '+CGATT: 1\r\nOK')
+        values = dict(NAS(at).request(0x24, {}))
+        self.assertEqual(values[1], bytes([1, 0, 1, 2, 1, 8]))
+        self.assertEqual(values[0x10], b'\x00')
+
     def test_registered_numeric_operator_preserves_mnc_length(self):
         for code, three_digits in [('31001', 0), ('310001', 1)]:
             with self.subTest(code=code):
