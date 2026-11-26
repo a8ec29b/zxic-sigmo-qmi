@@ -1,0 +1,96 @@
+"""Decode PDP runtime data returned by ZXIC AT+CGCONTRDP."""
+import csv
+import ipaddress
+from dataclasses import dataclass
+
+IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
+
+
+@dataclass(frozen=True)
+class RuntimeContext:
+    cid: int
+    bearer_id: int
+    apn: str
+    local: IPAddress | None
+    prefix: int | None
+    gateway: IPAddress | None
+    dns: tuple[IPAddress, ...]
+    pcscf: tuple[IPAddress, ...]
+
+
+def _address(value, with_mask=False):
+    if not value:
+        return None, None
+    if ':' in value:
+        address = ipaddress.ip_address(value)
+        return (None, None) if address.is_unspecified else (address, None)
+    parts = value.split('.')
+    if len(parts) not in ((4, 8, 16, 32) if with_mask else (4, 16)):
+        raise ValueError('unsupported PDP address format')
+    raw = bytes(int(part) for part in parts)
+    size = 4 if len(parts) in (4, 8) else 16
+    address = ipaddress.ip_address(raw[:size])
+    if address.is_unspecified:
+        return None, None
+    prefix = None
+    if len(raw) == size * 2:
+        mask = int.from_bytes(raw[size:], 'big')
+        bits = ''.join(f'{byte:08b}' for byte in raw[size:])
+        if '01' in bits:
+            raise ValueError('non-contiguous PDP subnet mask')
+        prefix = mask.bit_count()
+    return address, prefix
+
+
+def runtime_contexts(response):
+    """Parse all runtime lines; an inactive context has no runtime line."""
+    contexts = []
+    for line in response.splitlines():
+        if not line.strip().startswith('+CGCONTRDP:'):
+            continue
+        fields = next(csv.reader([line.split(':', 1)[1].strip()], skipinitialspace=True, strict=True))
+        if len(fields) < 4:
+            raise ValueError('incomplete PDP runtime response')
+        cid, bearer = int(fields[0]), int(fields[1])
+        if not 1 <= cid <= 255 or not 0 <= bearer <= 255:
+            raise ValueError('invalid PDP runtime identifiers')
+        fields += [''] * max(0, 9 - len(fields))
+        local, prefix = _address(fields[3], with_mask=True)
+        gateway, _ = _address(fields[4])
+        dns = tuple(address for value in fields[5:7] if (address := _address(value)[0]) is not None)
+        pcscf = tuple(address for value in fields[7:9] if (address := _address(value)[0]) is not None)
+        contexts.append(RuntimeContext(cid, bearer, fields[2], local, prefix, gateway, dns, pcscf))
+    return contexts
+
+
+def qmi_runtime_tlvs(context, family, local=None):
+    """Encode known fields for WDS Get Runtime Settings.
+
+    IPv6 local is an optional interface address with a verified prefix; a bare
+    CGCONTRDP IPv6 address does not supply the prefix QMI requires.
+    """
+    if family not in (4, 6):
+        raise ValueError('invalid IP family')
+    values = [(0x14, context.apn.encode('ascii'))] if context.apn else []
+    address, prefix = context.local, context.prefix
+    if local is not None:
+        local = ipaddress.ip_interface(local)
+        address, prefix = local.ip, local.network.prefixlen
+    if address is not None and address.version == family and not address.is_unspecified:
+        if family == 4:
+            values.append((0x1e, address.packed[::-1]))
+            if prefix is not None:
+                mask = ipaddress.IPv4Network(f'0.0.0.0/{prefix}').netmask
+                values.append((0x21, mask.packed[::-1]))
+        elif prefix is not None and not address.is_link_local:
+            values.append((0x25, address.packed + bytes([prefix])))
+    if context.gateway is not None and context.gateway.version == family and family == 4:
+        values.append((0x20, context.gateway.packed[::-1]))
+    dns = [address for address in context.dns if address.version == family]
+    for tag, address in zip((0x15, 0x16) if family == 4 else (0x27, 0x28), dns):
+        values.append((tag, address.packed[::-1] if family == 4 else address.packed))
+    pcscf = [address for address in context.pcscf if address.version == family]
+    if pcscf:
+        data = b''.join(address.packed[::-1] if family == 4 else address.packed for address in pcscf)
+        values.append((0x23 if family == 4 else 0x2e, bytes([len(pcscf)]) + data))
+    return values
