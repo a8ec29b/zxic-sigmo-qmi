@@ -3,7 +3,7 @@ import struct
 import time
 
 from .qmux import Request, translate
-from .uim import Unsupported
+from .uim import Malformed, Unsupported
 
 
 class Dispatcher:
@@ -37,11 +37,13 @@ class Dispatcher:
                 if index is None:
                     break
             frame, req = self.queue.pop(index)
-            if req.service == 3 and req.message == 0x21 and self.scan is not None:
+            if req.service == 3 and req.message in (0x21, 0x22, 0x33) and self.scan is not None:
                 try:
                     self.scan.start(req)
                 except Unsupported:
                     replies.append(req.response(error=94))
+                except (Malformed, ValueError):
+                    replies.append(req.response(error=1))
                 except (OSError, RuntimeError):
                     replies.append(req.response(error=3))
                 continue

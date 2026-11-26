@@ -11,6 +11,21 @@ class NAS:
         self.at = at
 
     def request(self, message, tlvs):
+        if message == 0x34:
+            response = self.at.at('AT+COPS?')
+            match = re.search(r'(?m)^\s*\+COPS:\s*([^\r\n]+)', response)
+            if not match:
+                raise RuntimeError('missing network selection response')
+            fields = next(csv.reader([match.group(1)], skipinitialspace=True))
+            mode = int(fields[0])
+            if mode not in (0, 1):
+                raise Unsupported()
+            values = [(0x16, bytes([mode]))]
+            if mode == 1 and len(fields) >= 3 and fields[1].strip() == '2':
+                code = fields[2].strip()
+                if re.fullmatch(r'\d{5,6}', code):
+                    values.append((0x1B, struct.pack('<HHB', int(code[:3]), int(code[3:]), len(code) == 6)))
+            return values
         if message == 0x4F:
             signal = self.at.at('AT+CSQ')
             match = re.search(r'\+CSQ:\s*(\d+)\s*,', signal)

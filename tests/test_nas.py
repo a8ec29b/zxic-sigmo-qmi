@@ -64,6 +64,24 @@ class NASTest(unittest.TestCase):
         values = dict(NAS(at).request(0x24, {}))
         self.assertNotIn(0x12, values)
 
+    def test_network_selection_mode_and_manual_operator(self):
+        for response, expected in [
+            ('+COPS: 0\r\nOK', {0x16: b'\0'}),
+            ('+COPS: 1,2,"310001",7\r\nOK',
+             {0x16: b'\1', 0x1b: struct.pack('<HHB', 310, 1, 1)}),
+            ('+COPS: 1,0,"Some operator",7\r\nOK', {0x16: b'\1'}),
+        ]:
+            with self.subTest(response=response):
+                at = FakeAT('', '', response)
+                self.assertEqual(dict(NAS(at).request(0x34, {})), expected)
+
+    def test_deregistered_and_fallback_selection_are_not_misreported(self):
+        from zxic_qmi.uim import Unsupported
+        for mode in (2, 4):
+            at = FakeAT('', '', f'+COPS: {mode}\r\nOK')
+            with self.assertRaises(Unsupported):
+                NAS(at).request(0x34, {})
+
 
 if __name__ == '__main__':
     unittest.main()

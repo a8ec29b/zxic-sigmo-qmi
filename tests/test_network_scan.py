@@ -1,10 +1,12 @@
 import struct
 import unittest
+from unittest.mock import patch
 
 from test_uim import decode_response, request
 from zxic_qmi.dispatch import Dispatcher
-from zxic_qmi.network_scan import scan_tlvs
+from zxic_qmi.network_scan import NetworkScan, registration_command, scan_tlvs
 from zxic_qmi.qmux import Request
+from zxic_qmi.uim import Malformed, Unsupported
 
 
 def nas_scan(client=1):
@@ -13,6 +15,48 @@ def nas_scan(client=1):
 
 
 class NetworkScanTest(unittest.TestCase):
+    def test_registration_commands_preserve_mnc_and_radio(self):
+        self.assertEqual(registration_command(0x33, {0x16: b'\0\0\0\0\0'}), 'AT+COPS=0')
+        self.assertEqual(registration_command(0x33, {0x16: struct.pack('<BHH', 1, 310, 1),
+                                                       0x1a: b'\1', 0x22: b'\x08'}),
+                         'AT+COPS=1,2,"310001",7')
+        self.assertEqual(registration_command(0x22, {1: b'\2', 0x10: struct.pack('<HHB', 460, 1, 0xff),
+                                                       0x12: b'\0'}), 'AT+COPS=1,2,"46001"')
+        self.assertEqual(registration_command(0x22, {1: b'\1'}), 'AT+COPS=0')
+
+    def test_registration_rejects_unmapped_preferences_and_ambiguous_mnc(self):
+        selection = struct.pack('<BHH', 1, 310, 1)
+        with self.assertRaises(Unsupported):
+            registration_command(0x33, {0x16: selection})
+        with self.assertRaises(Unsupported):
+            registration_command(0x33, {0x16: selection, 0x1a: b'\1', 0x17: b'\1'})
+        with self.assertRaises(Unsupported):
+            registration_command(0x33, {0x16: selection, 0x1a: b'\1', 0x22: b'\x0c'})
+        with self.assertRaises(Malformed):
+            registration_command(0x33, {0x16: selection, 0x1a: b'\2'})
+
+    def test_registration_waits_for_at_result_and_propagates_failure(self):
+        req = Request(3, 1, 9, 0x33, {0x16: b'\0\0\0\0\0'})
+        with patch('zxic_qmi.network_scan.pathlib.Path.read_text', return_value='0581'), \
+                patch('zxic_qmi.network_scan.subprocess.Popen') as launch:
+            process = launch.return_value
+            process.poll.return_value = None
+            operation = NetworkScan('3-4')
+            operation.start(req)
+            self.assertEqual(launch.call_args.args[0][-2:], ['AT+COPS=0', '25'])
+            self.assertEqual(operation.poll(), [])
+            process.poll.return_value = 1
+            process.returncode = 1
+            process.communicate.return_value = (b'', b'AT command failed')
+            with self.assertLogs(level='WARNING'):
+                result = operation.poll()
+            self.assertEqual(decode_response(result[0])[2][2], struct.pack('<HH', 1, 3))
+            operation.start(req)
+            process.poll.return_value = 0
+            process.returncode = 0
+            process.communicate.return_value = (b'\r\nOK\r\n', b'')
+            self.assertEqual(decode_response(operation.poll()[0])[2][2], b'\0\0\0\0')
+
     def test_operator_status_rat_and_mnc_length(self):
         response = ('+COPS: (2,"Current (LTE)","Cur","310001",7),'
                     '(1,"Available, Inc","Avail","31001",0),'
