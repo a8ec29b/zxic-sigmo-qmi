@@ -2,6 +2,7 @@ import argparse
 import os
 import select
 import signal
+import time
 
 from .control import Control
 from .dms import DMS
@@ -12,6 +13,7 @@ from .stk import CAT
 from .uim import UIM
 from .usb_at import USBAT
 from .wms import WMS
+from .ussd import VoiceUSSD
 
 
 def main():
@@ -19,6 +21,7 @@ def main():
     parser.add_argument('--device', required=True, help='USB sysfs device name, for example 3-4')
     parser.add_argument('--bridge', default='/dev/zxic-qmi-bridge')
     parser.add_argument('--wms-db', default='state/wms.sqlite3')
+    parser.add_argument('--experimental-ussd', action='store_true', help='enable unverified QMI Voice USSD translation')
     args = parser.parse_args()
     signal.signal(signal.SIGTERM, lambda *_: raise_exit())
     with USBAT(args.device) as at:
@@ -27,9 +30,12 @@ def main():
         cat = CAT(uim)
         os.makedirs(os.path.dirname(os.path.abspath(args.wms_db)), exist_ok=True)
         wms = WMS(at, args.wms_db)
-        control = Control(cat, wms)
+        voice = VoiceUSSD(at, time.monotonic) if args.experimental_ussd else None
+        if voice:
+            at.ussd_event = voice.notifications.put
+        control = Control(cat, wms, voice)
         scan = NetworkScan(args.device)
-        dispatcher = Dispatcher(uim, dms, control, nas, cat=cat, wms=wms, scan=scan)
+        dispatcher = Dispatcher(uim, dms, control, nas, cat=cat, wms=wms, scan=scan, voice=voice)
         try:
             with open(args.bridge, 'r+b', buffering=0) as bridge:
                 while True:

@@ -1,17 +1,15 @@
-"""USSD payload helpers for the QMI Voice to AT+CUSD adapter.
-
-The modem's network response format still needs validation with a registered SIM;
-these helpers are not yet connected to the live bridge.
-"""
+"""Experimental QMI Voice to AT+CUSD adapter."""
 import csv
+import queue
 import re
+import struct
 
 from .uim import Malformed, Unsupported
 
 
 # Only characters with the same representation in GSM's default alphabet and
 # ASCII are accepted until the modem's character-set conversion is verified.
-_COMMON = frozenset(' !"#%&\'()*+,-./0123456789:;<=>?ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz')
+_COMMON = frozenset(' !"#%&\'()*+,-./0123456789:;<=>?ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz')
 
 
 def at_request(value):
@@ -45,3 +43,116 @@ def parse_notification(line):
     else:
         dcs = None
     return status, text, dcs
+
+
+class VoiceUSSD:
+    """QMI USSD session state, driven by AT notifications and a monotonic clock."""
+
+    def __init__(self, at, clock):
+        self.at = at
+        self.clock = clock
+        self.notifications = queue.SimpleQueue()
+        self.clients = set()
+        self.pending = None
+        self.deadline = None
+        self.waiting = False
+        self.uncertain = False
+        self.out = []
+
+    @staticmethod
+    def indication(client, message, values=()):
+        payload = b''.join(struct.pack('<BH', tag, len(value)) + value for tag, value in values)
+        body = struct.pack('<BHHH', 4, 0, message, len(payload)) + payload
+        return struct.pack('<BHBBB', 1, len(body) + 5, 0x80, 9, client) + body
+
+    def event(self, message, values=()):
+        self.out.extend(self.indication(client, message, values) for client in self.clients)
+
+    def request(self, req):
+        from .uim import _one
+        if req.message == 3:
+            if set(req.tlvs) != {0x16}:
+                raise Unsupported()
+            enabled = _one(req.tlvs[0x16])
+            if enabled not in (0, 1):
+                raise Malformed()
+            if enabled:
+                self.clients.add(req.client)
+            else:
+                self.clients.discard(req.client)
+            return req.response()
+        if req.message in (0x3a, 0x3b):
+            if set(req.tlvs) != {1}:
+                raise Malformed()
+            command = at_request(req.tlvs[1])
+            if self.pending or self.uncertain or (req.message == 0x3a and self.waiting) or (req.message == 0x3b and not self.waiting):
+                raise RuntimeError('USSD session is not ready for this request')
+            if req.message == 0x3a:
+                self.pending = req
+                self.deadline = self.clock() + 25
+            try:
+                self.at.at(command)
+            except RuntimeError:
+                if req.message == 0x3a:
+                    self.pending = self.deadline = None
+                self.uncertain = True
+                raise
+            self.waiting = False
+            if req.message == 0x3b:
+                return req.response()
+            return None
+        if req.message == 0x3c:
+            if req.tlvs:
+                raise Malformed()
+            self.at.at('AT+CUSD=2')
+            if self.pending:
+                self.out.append(self.pending.response(error=3))
+            self.pending = self.deadline = None
+            self.waiting = self.uncertain = False
+            return req.response()
+        raise Unsupported()
+
+    def release(self, client):
+        self.clients.discard(client)
+        if self.pending and self.pending.client == client:
+            self.pending = self.deadline = None
+            self.uncertain = True
+
+    def poll(self):
+        while not self.notifications.empty():
+            line = self.notifications.get()
+            try:
+                status, text, dcs = parse_notification(line)
+                if status in (0, 1):
+                    if text is None or dcs != 15 or not all(c in _COMMON for c in text):
+                        raise ValueError('unverified CUSD response encoding')
+                    data = text.encode('ascii')
+                    if len(data) > 182:
+                        raise ValueError('CUSD response too long')
+                    value = bytes((1, len(data))) + data
+                    if self.pending:
+                        self.out.append(self.pending.response([(0x12, value)]))
+                        self.pending = self.deadline = None
+                    if status == 1:
+                        self.event(0x3e, [(1, b'\x02'), (0x10, value)])
+                    else:
+                        self.event(0x3e, [(1, b'\x01'), (0x10, value)])
+                    self.waiting = status == 1
+                    self.uncertain = False
+                elif status in (2, 3, 4, 5):
+                    if self.pending:
+                        self.out.append(self.pending.response(error=3))
+                        self.pending = self.deadline = None
+                    self.waiting = self.uncertain = False
+                    self.event(0x3d)
+            except (ValueError, csv.Error):
+                if self.pending:
+                    self.out.append(self.pending.response(error=94))
+                    self.pending = self.deadline = None
+                self.uncertain = True
+        if self.pending and self.clock() >= self.deadline:
+            self.out.append(self.pending.response(error=3))
+            self.pending = self.deadline = None
+            self.uncertain = True
+        result, self.out = self.out, []
+        return result

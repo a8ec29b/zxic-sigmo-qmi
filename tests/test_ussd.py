@@ -12,7 +12,7 @@ class USSDHelpersTest(unittest.TestCase):
         for value in (b'', b'\x01\x02*', b'\x01\x00'):
             with self.subTest(value=value), self.assertRaises(Malformed):
                 at_request(value)
-        for value in (b'\x03\x02\x00A', b'\x01\x01"', b'\x01\x01@'):
+        for value in (b'\x03\x02\x00A', b'\x01\x01"', b'\x01\x01@', b'\x01\x01_'):
             with self.subTest(value=value), self.assertRaises(Unsupported):
                 at_request(value)
 
@@ -25,3 +25,127 @@ class USSDHelpersTest(unittest.TestCase):
         for line in ('+CUSD: 6', '+CUSD: 0,"x",256', '+CUSD: 0,"x",bad'):
             with self.subTest(line=line), self.assertRaises(ValueError):
                 parse_notification(line)
+
+
+class VoiceUSSDTest(unittest.TestCase):
+    def setUp(self):
+        from zxic_qmi.ussd import VoiceUSSD
+
+        class AT:
+            def __init__(self):
+                self.commands = []
+                self.on_command = None
+
+            def at(self, command):
+                self.commands.append(command)
+                if self.on_command:
+                    self.on_command(command)
+
+        self.at = AT()
+        self.now = 0
+        self.voice = VoiceUSSD(self.at, lambda: self.now)
+
+    @staticmethod
+    def req(message, values=None, client=1, transaction=7):
+        from zxic_qmi.qmux import Request
+        return Request(9, client, transaction, message, values or {})
+
+    @staticmethod
+    def values(frame):
+        import struct
+        values = {}
+        payload = frame[13:]
+        while payload:
+            tag, size = struct.unpack_from('<BH', payload)
+            values[tag] = payload[3:3 + size]
+            payload = payload[3 + size:]
+        return values
+
+    def test_notification_during_at_command_completes_pending_request(self):
+        self.voice.request(self.req(3, {0x16: b'\1'}))
+        self.at.on_command = lambda _: self.voice.notifications.put('+CUSD: 1,"Choose, please",15')
+        self.assertIsNone(self.voice.request(self.req(0x3a, {1: b'\1\5*123#'})))
+        frames = self.voice.poll()
+        self.assertEqual(len(frames), 2)
+        self.assertEqual(frames[0][7:11], b'\x07\x00\x3a\x00')
+        self.assertEqual(self.values(frames[0])[0x12], b'\x01\x0eChoose, please')
+        self.assertEqual(frames[1][9:11], b'\x3e\x00')
+        self.assertEqual(self.values(frames[1])[1], b'\2')
+        self.assertTrue(self.voice.waiting)
+        response = self.voice.request(self.req(0x3b, {1: b'\1\1' + b'1'}))
+        self.assertEqual(self.values(response)[2], b'\0\0\0\0')
+
+    def test_timeout_fails_without_replaying_and_requires_cancel(self):
+        req = self.req(0x3a, {1: b'\1\5*123#'})
+        self.voice.request(req)
+        self.now = 25
+        self.assertNotEqual(self.values(self.voice.poll()[0])[2], b'\0\0\0\0')
+        with self.assertRaises(RuntimeError):
+            self.voice.request(req)
+        self.voice.request(self.req(0x3c))
+        self.voice.request(req)
+        self.assertEqual(self.at.commands, ['AT+CUSD=1,"*123#",15', 'AT+CUSD=2', 'AT+CUSD=1,"*123#",15'])
+
+    def test_cancel_fails_pending_transaction(self):
+        self.voice.request(self.req(0x3a, {1: b'\1\5*123#'}))
+        self.voice.request(self.req(0x3c))
+        frames = self.voice.poll()
+        self.assertEqual(len(frames), 1)
+        self.assertNotEqual(self.values(frames[0])[2], b'\0\0\0\0')
+
+    def test_unknown_network_encoding_is_not_reported_as_success(self):
+        self.voice.request(self.req(0x3a, {1: b'\1\5*123#'}))
+        self.voice.notifications.put('+CUSD: 0,"0041",72')
+        self.assertNotEqual(self.values(self.voice.poll()[0])[2], b'\0\0\0\0')
+        self.assertTrue(self.voice.uncertain)
+
+    def test_releasing_client_discards_pending_response(self):
+        self.voice.request(self.req(0x3a, {1: b'\1\5*123#'}))
+        self.voice.release(1)
+        self.now = 30
+        self.assertEqual(self.voice.poll(), [])
+        self.assertTrue(self.voice.uncertain)
+
+
+class USSDDispatchTest(unittest.TestCase):
+    def test_pending_ussd_does_not_block_sim_and_uses_original_transaction(self):
+        import struct
+        from zxic_qmi.dispatch import Dispatcher
+        from zxic_qmi.ussd import VoiceUSSD
+
+        class AT:
+            def at(self, command):
+                pass
+
+        class UIM:
+            euicc_channels = set()
+            def request(self, message, tlvs):
+                return [(0x10, b'card')]
+
+        def frame(service, message, tlvs, transaction):
+            payload = b''.join(struct.pack('<BH', tag, len(data)) + data for tag, data in tlvs)
+            body = struct.pack('<BHHH', 0, transaction, message, len(payload)) + payload
+            return struct.pack('<BHBBB', 1, len(body) + 5, 0, service, 1) + body
+
+        voice = VoiceUSSD(AT(), lambda: 0)
+        dispatcher = Dispatcher(UIM(), None, None, None, voice=voice)
+        self.assertEqual(dispatcher.submit(frame(9, 0x3a, [(1, b'\1\5*123#')], 19)), [])
+        self.assertEqual(VoiceUSSDTest.values(dispatcher.submit(frame(11, 0x2f, [], 20))[0])[0x10], b'card')
+        voice.notifications.put('+CUSD: 0,"Balance",15')
+        reply = dispatcher.drain()[0]
+        self.assertEqual(reply[7:11], b'\x13\x00\x3a\x00')
+        self.assertEqual(VoiceUSSDTest.values(reply)[0x12], b'\1\7Balance')
+
+    def test_usb_observer_reassembles_ussd_notification(self):
+        from zxic_qmi.usb_at import USBAT
+        at = object.__new__(USBAT)
+        at.lines, at.sms_pending, at.sms_event, at.stk_event = b'', False, None, None
+        events = []
+        at.ussd_event = events.append
+        at._observe(b'\r\n+CUSD: 1,"Choose,')
+        at._observe(b' please",15\r\n')
+        self.assertEqual(events, ['+CUSD: 1,"Choose, please",15'])
+
+
+if __name__ == '__main__':
+    unittest.main()

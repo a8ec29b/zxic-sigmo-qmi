@@ -5,14 +5,17 @@ from .uim import Malformed, Unsupported, _one
 
 
 class Control:
-    def __init__(self, cat=None, wms=None):
+    def __init__(self, cat=None, wms=None, voice=None):
         self.clients = {2: set(), 3: set(), 11: set()}
         self.cat = cat
         self.wms = wms
+        self.voice = voice
         if cat is not None:
             self.clients[10] = set()
         if wms is not None:
             self.clients[5] = set()
+        if voice is not None:
+            self.clients[9] = set()
 
     def request(self, message, tlvs):
         if message == 0x21:
@@ -36,6 +39,8 @@ class Control:
                 self.cat.client = None
             if value[0] == 5:
                 self.wms.release(value[1])
+            if value[0] == 9:
+                self.voice.release(value[1])
             return [(1, value)]
         if message == 0x27:
             return []

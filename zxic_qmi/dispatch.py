@@ -1,17 +1,19 @@
 """Keep a card's segmented eUICC response together across QMI requests."""
 import struct
 import time
+import logging
 
 from .qmux import Request, translate
 from .uim import Malformed, Unsupported
 
 
 class Dispatcher:
-    def __init__(self, uim, dms, control, nas, clock=time.monotonic, cat=None, wms=None, scan=None):
+    def __init__(self, uim, dms, control, nas, clock=time.monotonic, cat=None, wms=None, scan=None, voice=None):
         self.uim, self.dms, self.control, self.nas = uim, dms, control, nas
         self.cat = cat
         self.wms = wms
         self.scan = scan
+        self.voice = voice
         self.clock = clock
         self.queue = []
         self.pending = None
@@ -28,6 +30,8 @@ class Dispatcher:
 
     def drain(self):
         replies = self.scan.poll() if self.scan else []
+        if self.voice:
+            replies.extend(self.voice.poll())
         if self.pending is not None and self.timeout() == 0:
             self.pending, self.deadline = None, None
         while self.queue:
@@ -37,6 +41,19 @@ class Dispatcher:
                 if index is None:
                     break
             frame, req = self.queue.pop(index)
+            if req.service == 9 and self.voice is not None:
+                try:
+                    response = self.voice.request(req)
+                    if response is not None:
+                        replies.append(response)
+                except Unsupported:
+                    replies.append(req.response(error=94))
+                except (Malformed, KeyError, ValueError):
+                    replies.append(req.response(error=1))
+                except RuntimeError as error:
+                    logging.warning('QMI Voice message 0x%04x: %s', req.message, error)
+                    replies.append(req.response(error=3))
+                continue
             if req.service == 3 and req.message in (0x21, 0x22, 0x33) and self.scan is not None:
                 try:
                     self.scan.start(req)
