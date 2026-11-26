@@ -88,19 +88,19 @@ class USBAT:
         while not self.monitor_stop.wait(0.05):
             with self.lock:
                 self.read(20)
-    def at(self,command):
+    def at(self,command,timeout=10):
         with self.lock:
-            return self._at(command)
+            return self._at(command,timeout)
     def get_atr(self):
         with self.lock:
             self.atr=None
             self._at('AT+ZCARDATR?')
             return self.atr
-    def _at(self,command):
+    def _at(self,command,timeout=10):
         wire=c.create_string_buffer((command+'\r').encode()); n=c.c_int()
         rc=usb.libusb_bulk_transfer(self.handle,self.port,wire,len(wire)-1,c.byref(n),2000)
         if rc: raise RuntimeError('USB 写入失败：'+str(rc))
-        out=b''; deadline=time.monotonic()+10
+        out=b''; deadline=time.monotonic()+timeout
         while time.monotonic()<deadline:
             out+=self.read(500)
             if b'\r\nOK\r\n' in out or b'ERROR' in out: break

@@ -6,6 +6,7 @@ import signal
 from .control import Control
 from .dms import DMS
 from .nas import NAS
+from .network_scan import NetworkScan
 from .dispatch import Dispatcher
 from .stk import CAT
 from .uim import UIM
@@ -27,7 +28,8 @@ def main():
         os.makedirs(os.path.dirname(os.path.abspath(args.wms_db)), exist_ok=True)
         wms = WMS(at, args.wms_db)
         control = Control(cat, wms)
-        dispatcher = Dispatcher(uim, dms, control, nas, cat=cat, wms=wms)
+        scan = NetworkScan(args.device)
+        dispatcher = Dispatcher(uim, dms, control, nas, cat=cat, wms=wms, scan=scan)
         try:
             with open(args.bridge, 'r+b', buffering=0) as bridge:
                 while True:
@@ -47,9 +49,12 @@ def main():
                         os.write(bridge.fileno(), indication)
         finally:
             try:
-                wms.shutdown()
+                scan.cancel()
             finally:
-                uim.shutdown()
+                try:
+                    wms.shutdown()
+                finally:
+                    uim.shutdown()
 
 
 def raise_exit():

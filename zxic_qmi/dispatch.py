@@ -3,13 +3,15 @@ import struct
 import time
 
 from .qmux import Request, translate
+from .uim import Unsupported
 
 
 class Dispatcher:
-    def __init__(self, uim, dms, control, nas, clock=time.monotonic, cat=None, wms=None):
+    def __init__(self, uim, dms, control, nas, clock=time.monotonic, cat=None, wms=None, scan=None):
         self.uim, self.dms, self.control, self.nas = uim, dms, control, nas
         self.cat = cat
         self.wms = wms
+        self.scan = scan
         self.clock = clock
         self.queue = []
         self.pending = None
@@ -25,7 +27,7 @@ class Dispatcher:
         return max(0, self.deadline - self.clock())
 
     def drain(self):
-        replies = []
+        replies = self.scan.poll() if self.scan else []
         if self.pending is not None and self.timeout() == 0:
             self.pending, self.deadline = None, None
         while self.queue:
@@ -35,8 +37,19 @@ class Dispatcher:
                 if index is None:
                     break
             frame, req = self.queue.pop(index)
+            if req.service == 3 and req.message == 0x21 and self.scan is not None:
+                try:
+                    self.scan.start(req)
+                except Unsupported:
+                    replies.append(req.response(error=94))
+                except (OSError, RuntimeError):
+                    replies.append(req.response(error=3))
+                continue
             response = translate(frame, self.uim, self.dms, self.control, self.nas, self.cat, self.wms)
             replies.append(response)
+            if (self.scan is not None and self.scan.request is not None and
+                    self.scan.request.client not in self.control.clients[3]):
+                self.scan.cancel()
             if self.pending is not None:
                 self.pending, self.deadline = None, None
             channel = self.euicc_channel(req)
