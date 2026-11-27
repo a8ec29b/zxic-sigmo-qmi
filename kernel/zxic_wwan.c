@@ -3,10 +3,13 @@
 #include <linux/fs.h>
 #include <linux/if_arp.h>
 #include <linux/if_ether.h>
+#include <linux/unaligned.h>
 #include <linux/miscdevice.h>
 #include <linux/module.h>
 #include <linux/netdevice.h>
 #include <linux/poll.h>
+#include <linux/rtnetlink.h>
+#include <linux/sched/signal.h>
 #include <linux/skbuff.h>
 #include <linux/uaccess.h>
 #include <linux/wait.h>
@@ -24,11 +27,180 @@ static struct bridge bridge;
 static bool data_port;
 module_param(data_port, bool, 0444);
 MODULE_PARM_DESC(data_port, "Create experimental userspace raw IP port");
+static unsigned int interface_number = 4;
+module_param(interface_number, uint, 0444);
+MODULE_PARM_DESC(interface_number, "USB AT interface number represented by the QMI endpoint");
 
 static struct net_device *data_netdev;
 static struct sk_buff_head data_packets;
 static DECLARE_WAIT_QUEUE_HEAD(data_wait);
 static atomic_t data_opened = ATOMIC_INIT(0);
+static struct net_device *mux_devices[255];
+
+struct mux_priv {
+	u8 id;
+};
+
+static netdev_tx_t data_net_xmit(struct sk_buff *skb, struct net_device *dev);
+
+static netdev_tx_t mux_xmit(struct sk_buff *skb, struct net_device *dev)
+{
+	struct mux_priv *priv = netdev_priv(dev);
+	u16 len = skb->len;
+	u8 *header;
+
+	if (skb_cow_head(skb, 4)) {
+		dev->stats.tx_dropped++;
+		dev_kfree_skb_any(skb);
+		return NETDEV_TX_OK;
+	}
+	header = skb_push(skb, 4);
+	header[0] = 0;
+	header[1] = priv->id;
+	put_unaligned_be16(len, header + 2);
+	return data_net_xmit(skb, dev);
+}
+
+static const struct net_device_ops mux_net_ops = {
+	.ndo_start_xmit = mux_xmit,
+};
+
+static void mux_setup(struct net_device *dev)
+{
+	dev->netdev_ops = &mux_net_ops;
+	dev->type = ARPHRD_NONE;
+	dev->flags = IFF_POINTOPOINT | IFF_NOARP;
+	dev->mtu = 1400;
+	dev->min_mtu = 576;
+	dev->max_mtu = 1500;
+	dev->addr_len = 0;
+	dev->needs_free_netdev = true;
+	netif_carrier_off(dev);
+}
+
+static ssize_t raw_ip_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "Y\n");
+}
+
+static ssize_t raw_ip_store(struct device *dev, struct device_attribute *attr,
+			    const char *buf, size_t len)
+{
+	bool value;
+
+	if (kstrtobool(buf, &value) || !value)
+		return -EINVAL;
+	return len;
+}
+
+static ssize_t add_mux_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct net_device *upper;
+	struct list_head *iter;
+	ssize_t count = 0;
+
+	rcu_read_lock();
+	netdev_for_each_upper_dev_rcu(to_net_dev(dev), upper, iter) {
+		struct mux_priv *priv = netdev_priv(upper);
+
+		count += sysfs_emit_at(buf, count, "0x%02x\n", priv->id);
+	}
+	rcu_read_unlock();
+	return count;
+}
+
+static ssize_t add_mux_store(struct device *dev, struct device_attribute *attr,
+			     const char *buf, size_t len)
+{
+	struct net_device *upper, *parent = to_net_dev(dev);
+	struct mux_priv *priv;
+	u8 id;
+	int err;
+
+	if (kstrtou8(buf, 0, &id) || !id || id == 255)
+		return -EINVAL;
+	if (!rtnl_trylock())
+		return restart_syscall();
+	if (mux_devices[id]) {
+		err = -EINVAL;
+		goto out;
+	}
+	upper = alloc_netdev(sizeof(*priv), "qmimux%d", NET_NAME_UNKNOWN, mux_setup);
+	if (!upper) {
+		err = -ENOMEM;
+		goto out;
+	}
+	priv = netdev_priv(upper);
+	priv->id = id;
+	dev_net_set(upper, dev_net(parent));
+	err = register_netdevice(upper);
+	if (err) {
+		free_netdev(upper);
+		goto out;
+	}
+	err = netdev_upper_dev_link(parent, upper, NULL);
+	if (err) {
+		unregister_netdevice(upper);
+		goto out;
+	}
+	WRITE_ONCE(mux_devices[id], upper);
+	if (atomic_read(&data_opened))
+		netif_carrier_on(upper);
+	err = len;
+out:
+	rtnl_unlock();
+	return err;
+}
+
+static ssize_t del_mux_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	return add_mux_show(dev, attr, buf);
+}
+
+static void remove_mux(struct net_device *parent, u8 id)
+{
+	struct net_device *upper = mux_devices[id];
+
+	WRITE_ONCE(mux_devices[id], NULL);
+	netdev_upper_dev_unlink(parent, upper);
+	unregister_netdevice(upper);
+}
+
+static ssize_t del_mux_store(struct device *dev, struct device_attribute *attr,
+			     const char *buf, size_t len)
+{
+	u8 id;
+	int err;
+
+	if (kstrtou8(buf, 0, &id) || !id || id == 255)
+		return -EINVAL;
+	if (!rtnl_trylock())
+		return restart_syscall();
+	if (!mux_devices[id])
+		err = -EINVAL;
+	else {
+		remove_mux(to_net_dev(dev), id);
+		err = len;
+	}
+	rtnl_unlock();
+	return err;
+}
+
+static DEVICE_ATTR_RW(raw_ip);
+static DEVICE_ATTR_RW(add_mux);
+static DEVICE_ATTR_RW(del_mux);
+
+static struct attribute *qmi_attributes[] = {
+	&dev_attr_raw_ip.attr,
+	&dev_attr_add_mux.attr,
+	&dev_attr_del_mux.attr,
+	NULL,
+};
+
+static const struct attribute_group qmi_group = {
+	.name = "qmi",
+	.attrs = qmi_attributes,
+};
 
 static int data_net_open(struct net_device *dev)
 {
@@ -71,22 +243,37 @@ static void data_net_setup(struct net_device *dev)
 	dev->min_mtu = 576;
 	dev->max_mtu = 1500;
 	dev->addr_len = 0;
+	dev->sysfs_groups[0] = &qmi_group;
 	netif_carrier_off(dev);
 }
 
 static int data_file_open(struct inode *inode, struct file *file)
 {
+	struct net_device *upper;
+	struct list_head *iter;
+
 	if (atomic_cmpxchg(&data_opened, 0, 1))
 		return -EBUSY;
 	if (netif_running(data_netdev))
 		netif_wake_queue(data_netdev);
 	netif_carrier_on(data_netdev);
+	rcu_read_lock();
+	netdev_for_each_upper_dev_rcu(data_netdev, upper, iter)
+		netif_carrier_on(upper);
+	rcu_read_unlock();
 	return 0;
 }
 
 static int data_file_release(struct inode *inode, struct file *file)
 {
+	struct net_device *upper;
+	struct list_head *iter;
+
 	netif_carrier_off(data_netdev);
+	rcu_read_lock();
+	netdev_for_each_upper_dev_rcu(data_netdev, upper, iter)
+		netif_carrier_off(upper);
+	rcu_read_unlock();
 	netif_tx_disable(data_netdev);
 	skb_queue_purge(&data_packets);
 	atomic_set(&data_opened, 0);
@@ -126,9 +313,11 @@ static ssize_t data_file_write(struct file *file, const char __user *buf,
 			       size_t count, loff_t *offset)
 {
 	struct sk_buff *skb;
+	struct net_device *target = data_netdev;
+	size_t packet_len = count;
 	u8 version;
 
-	if (count < 20 || count > data_netdev->mtu)
+	if (count < 20 || count > data_netdev->mtu + 4)
 		return -EMSGSIZE;
 	skb = netdev_alloc_skb_ip_align(data_netdev, count);
 	if (!skb)
@@ -137,17 +326,46 @@ static ssize_t data_file_write(struct file *file, const char __user *buf,
 		kfree_skb(skb);
 		return -EFAULT;
 	}
+	rcu_read_lock();
 	version = skb->data[0] >> 4;
+	if (version != 4 && version != 6) {
+		u8 id = skb->data[1], padding = skb->data[0] & 0x3f;
+		u16 length = get_unaligned_be16(skb->data + 2);
+
+		if (skb->data[0] & 0xc0 || !id || id == 255 ||
+		    length != count - 4 || padding > length ||
+		    !(target = READ_ONCE(mux_devices[id]))) {
+			rcu_read_unlock();
+			kfree_skb(skb);
+			return -EINVAL;
+		}
+		skb_pull(skb, 4);
+		skb_trim(skb, length - padding);
+		packet_len = skb->len;
+		if (packet_len < 20) {
+			rcu_read_unlock();
+			kfree_skb(skb);
+			return -EINVAL;
+		}
+		version = skb->data[0] >> 4;
+	}
 	if (version != 4 && (version != 6 || count < 40)) {
+		rcu_read_unlock();
 		kfree_skb(skb);
 		return -EINVAL;
 	}
-	skb->dev = data_netdev;
+	if (packet_len > target->mtu || (version == 6 && packet_len < 40)) {
+		rcu_read_unlock();
+		kfree_skb(skb);
+		return -EINVAL;
+	}
+	skb->dev = target;
 	skb->protocol = htons(version == 4 ? ETH_P_IP : ETH_P_IPV6);
 	skb_reset_network_header(skb);
-	data_netdev->stats.rx_packets++;
-	data_netdev->stats.rx_bytes += count;
+	target->stats.rx_packets++;
+	target->stats.rx_bytes += packet_len;
 	netif_rx(skb);
+	rcu_read_unlock();
 	return count;
 }
 
@@ -301,12 +519,14 @@ static struct miscdevice bridge_misc = {
 
 static int __init bridge_init(void)
 {
+	char parent_name[32];
 	int err;
 
 	skb_queue_head_init(&bridge.requests);
 	init_waitqueue_head(&bridge.wait);
 	atomic_set(&bridge.opened, 0);
-	bridge.parent = root_device_register("zxic-qmi");
+	snprintf(parent_name, sizeof(parent_name), "zxic-qmi:1.%u", interface_number);
+	bridge.parent = root_device_register(parent_name);
 	if (IS_ERR(bridge.parent))
 		return PTR_ERR(bridge.parent);
 	err = misc_register(&bridge_misc);
@@ -340,7 +560,14 @@ unregister_parent:
 static void __exit bridge_exit(void)
 {
 	if (data_port) {
+		int id;
+
 		misc_deregister(&data_misc);
+		rtnl_lock();
+		for (id = 1; id < 255; id++)
+			if (mux_devices[id])
+				remove_mux(data_netdev, id);
+		rtnl_unlock();
 		unregister_netdev(data_netdev);
 		skb_queue_purge(&data_packets);
 		free_netdev(data_netdev);

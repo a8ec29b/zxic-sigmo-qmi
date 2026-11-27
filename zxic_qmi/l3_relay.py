@@ -16,10 +16,18 @@ def matches_ipv6(packet, address, outgoing):
     return packet[offset:offset + 16] == address.packed
 
 
-def forward_once(data_fd, udp, address, timeout=None, on_ack=None):
+def forward_once(data_fd, udp, address, timeout=None, on_ack=None, mux=None):
     readable, _, _ = select.select([data_fd, udp], [], [], timeout)
     if data_fd in readable:
         packet = os.read(data_fd, 1500)
+        if mux is not None:
+            if (len(packet) < 4 or packet[0] & 0xc0 or packet[1] != mux or
+                    int.from_bytes(packet[2:4], 'big') != len(packet) - 4 or
+                    packet[0] & 0x3f > len(packet) - 4):
+                packet = b''
+            else:
+                padding = packet[0] & 0x3f
+                packet = packet[4:len(packet) - padding if padding else None]
         if matches_ipv6(packet, address, True):
             udp.send(packet)
     if udp in readable:
@@ -27,6 +35,8 @@ def forward_once(data_fd, udp, address, timeout=None, on_ack=None):
         if on_ack and packet == b'ZXIC1' + address.packed:
             on_ack()
         elif matches_ipv6(packet, address, False):
+            if mux is not None:
+                packet = bytes((0, mux)) + len(packet).to_bytes(2, 'big') + packet
             os.write(data_fd, packet)
 
 
@@ -80,7 +90,10 @@ def main():
     parser.add_argument('--peer', required=True, help='device ECM IPv4 address')
     parser.add_argument('--peer-port', required=True, type=int)
     parser.add_argument('--data', default='/dev/zxic-ip-bridge')
+    parser.add_argument('--mux', type=int, help='QMAP mux ID for this IMS relay')
     args = parser.parse_args()
+    if args.mux is not None and not 1 <= args.mux <= 254:
+        parser.error('mux must be between 1 and 254')
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
         udp.bind((args.bind, args.bind_port))
         udp.connect((args.peer, args.peer_port))
@@ -89,7 +102,7 @@ def main():
         try:
             heartbeat = Heartbeat(udp, args.source)
             while True:
-                forward_once(data, udp, args.source, heartbeat.timeout(), heartbeat.ack)
+                forward_once(data, udp, args.source, heartbeat.timeout(), heartbeat.ack, args.mux)
         finally:
             os.close(data)
 

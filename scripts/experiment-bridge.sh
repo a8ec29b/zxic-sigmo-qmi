@@ -25,7 +25,12 @@ if [ ! -r "/sys/bus/usb/devices/$device/idVendor" ] ||
 fi
 
 modprobe wwan
-insmod "$project/kernel/zxic_wwan.ko" data_port=1
+if [ "$(cat "/sys/bus/usb/devices/$device/idProduct")" = 0536 ]; then
+    interface_number=3
+else
+    interface_number=4
+fi
+insmod "$project/kernel/zxic_wwan.ko" data_port=1 interface_number="$interface_number"
 worker=
 cleanup() {
     if [ -n "$worker" ]; then
@@ -48,7 +53,7 @@ while [ "$attempt" -lt 100 ]; do
     for entry in /sys/class/wwan/*qmi*; do
         [ -e "$entry" ] || continue
         case "$(readlink -f "$entry")" in
-            */zxic-qmi/*)
+            */zxic-qmi:1.*/*)
                 node=/dev/$(basename "$entry")
                 if [ -c "$node" ]; then port=$node; break; fi
                 ;;
@@ -68,5 +73,13 @@ chown "$PKEXEC_UID" "$port"
 chmod 0600 "$port"
 chown "$PKEXEC_UID" /dev/zxic-ip-bridge
 chmod 0600 /dev/zxic-ip-bridge
+for qmi in /sys/class/net/zxic*/qmi; do
+    [ -d "$qmi" ] || continue
+    case "$(readlink -f "$qmi/../device")" in
+        */zxic-qmi:1.*)
+            chown "$PKEXEC_UID" "$qmi/add_mux" "$qmi/del_mux" "$qmi/raw_ip"
+            ;;
+    esac
+done
 echo "实验 QMI 端口: $port；按 Ctrl+C 停止并清理。"
 wait "$worker"

@@ -76,7 +76,9 @@ USSD 调查：Sigmo 使用 QMI Voice 同步发起请求、单独应答及取消�
 
 在此有效卡上，使用旧项目记录的 `ZPDPACT` 请求后，`CGACT` 显示默认 CID 1 和 IMS CID 2 均活动，设备 `wan2` 具有全局 IPv6 `/126` 地址；`CGCONTRDP=2` 报告链路本地地址以及两个 P-CSCF。`active_runtime_contexts` 按 `CGDCONT` 的 APN 和 `CGACT` 的活动状态筛选 CID，再读取对应运行参数；已在当前设备发现 IMS CID 2 和两个 P-CSCF，但不推断该承载的所有权。`ipv6_interface` 可在调用者已确认 CID 到设备接口映射时，按接口标识匹配 `/proc/net/if_inet6` 中唯一的可用全局地址及前缀；已用此次实机响应验证。当前 IMS 承载仍在设备上活动，Sigmo WDS 会话和 IMS 注册尚未接入或验证。
 
-当前测试版 Sigmo 的 VoLTE 有独立于 `wwan-go` 普通连接的 QMAP 路径：它要求父网卡的设备链接形如 USB 接口，并通过 `qmi/add_mux`、`qmi/del_mux` 和 `upper_qmimux*` 发现与管理 mux 网卡，再以相应 mux ID 绑定 WDS。当前 `zxic0` 的设备链接和 sysfs 属性不满足此约定；实机日志已显示缺少 `qmi/add_mux`。必须提供 Sigmo 可见的 mux 及各承载的数据映射，才能沿这条路径使用已验证的 L3 转发。`wwan-go` 普通 QMI 数据连接对部分非 embedded 端点可直接使用网卡，但不能据此认为该 Sigmo 版本的 VoLTE 会走相同路径。
+当前测试版 Sigmo 的 VoLTE 有独立于 `wwan-go` 普通连接的 QMAP 路径：它要求父网卡的设备链接形如 USB 接口，并通过 `qmi/add_mux`、`qmi/del_mux` 和 `upper_qmimux*` 发现与管理 mux 网卡，再以相应 mux ID 绑定 WDS。实验模块已提供这些 sysfs 属性和可创建的 mux 网卡，设备链接使用合成的 `zxic-qmi:1.N` 名称，`N` 对应当前 USB AT 接口号。两条临时 mux 的创建、索引顺序、定向接收入站 QMAP 帧和清理已在当前主机验证；上行、同时承载多个 PDP 的转发及端到端数据流尚未验证。主机转发器可用 `--mux` 选择一个 mux 并转换 QMAP 帧，同一数据设备目前只能由一个转发进程打开，因此还不能并行转发多个承载。模块把数据口打开作为 carrier 信号，仍未与 WDS 会话生命周期关联。
+
+Sigmo 实际已越过缺失 mux 属性的阶段，但当前 WDA 格式设置尚未实现；它也需要网络管理权限来启用和配置接口，当前普通用户启动的 Sigmo 进程没有 `CAP_NET_ADMIN`。`wwan-go` 普通 QMI 数据连接对部分非 embedded 端点可直接使用网卡，但不能据此认为该 Sigmo 版本的 VoLTE 会走相同路径。
 
 WDS 配置查询将 `CGDCONT?` 中的 CID 和当前 APN、PDP 类型映射为只读 3GPP 配置项，未实现创建、修改、删除，也不把它们视为厂商 APN 数据库的持久配置。`qmicli` 已通过真实桥读到 `web` 和 `ims`；Sigmo 随后的 VoLTE 设置请求越过 IMS 配置查询，停在缺失的 QMAP mux 接口。上下文可能随设备状态变化，之后必须将读取到的 CID 与会话建立及释放行为一致地关联。
 
