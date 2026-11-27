@@ -7,6 +7,13 @@ IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
 
 
 @dataclass(frozen=True)
+class ContextDefinition:
+    cid: int
+    pdp_type: str
+    apn: str
+
+
+@dataclass(frozen=True)
 class RuntimeContext:
     cid: int
     bearer_id: int
@@ -16,6 +23,52 @@ class RuntimeContext:
     gateway: IPAddress | None
     dns: tuple[IPAddress, ...]
     pcscf: tuple[IPAddress, ...]
+
+
+def context_definitions(response):
+    """Read PDP context definitions, which are distinct from saved APN profiles."""
+    definitions = []
+    for line in response.splitlines():
+        if not line.strip().startswith('+CGDCONT:'):
+            continue
+        fields = next(csv.reader([line.split(':', 1)[1].strip()], skipinitialspace=True, strict=True))
+        if len(fields) < 3:
+            raise ValueError('incomplete PDP definition')
+        cid = int(fields[0])
+        if not 1 <= cid <= 255:
+            raise ValueError('invalid PDP context identifier')
+        definitions.append(ContextDefinition(cid, fields[1].upper(), fields[2]))
+    return definitions
+
+
+def active_context_ids(response):
+    active = set()
+    for line in response.splitlines():
+        if not line.strip().startswith('+CGACT:'):
+            continue
+        fields = next(csv.reader([line.split(':', 1)[1].strip()], skipinitialspace=True, strict=True))
+        if len(fields) != 2:
+            raise ValueError('invalid PDP activity response')
+        cid, status = map(int, fields)
+        if not 1 <= cid <= 255 or status not in (0, 1):
+            raise ValueError('invalid PDP activity state')
+        if status:
+            active.add(cid)
+    return active
+
+
+def active_runtime_contexts(at, apn):
+    """Read active contexts for an APN without assuming their CID or ownership."""
+    definitions = context_definitions(at.at('AT+CGDCONT?'))
+    active = active_context_ids(at.at('AT+CGACT?'))
+    contexts = []
+    for definition in definitions:
+        if definition.cid not in active or definition.apn.casefold() != apn.casefold():
+            continue
+        for context in runtime_contexts(at.at(f'AT+CGCONTRDP={definition.cid}')):
+            if context.cid == definition.cid:
+                contexts.append((definition, context))
+    return contexts
 
 
 def _address(value, with_mask=False):

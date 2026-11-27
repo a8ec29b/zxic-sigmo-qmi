@@ -1,10 +1,28 @@
 import unittest
 import ipaddress
 
-from zxic_qmi.pdp import ipv6_interface, qmi_runtime_tlvs, runtime_contexts
+from zxic_qmi.pdp import active_runtime_contexts, ipv6_interface, qmi_runtime_tlvs, runtime_contexts
 
 
 class PDPTest(unittest.TestCase):
+    def test_finds_active_ims_without_treating_default_context_as_ims(self):
+        class AT:
+            def at(self, command):
+                responses = {
+                    'AT+CGDCONT?': '+CGDCONT: 1,"IPV4V6","web","0.0.0.0",0,0\r\n'
+                                    '+CGDCONT: 2,"IPV4V6","ims","0.0.0.0",0,0\r\n'
+                                    '+CGDCONT: 3,"IPV6","ims","",0,0\r\nOK',
+                    'AT+CGACT?': '+CGACT: 1,1\r\n+CGACT: 2,1\r\n+CGACT: 3,0\r\nOK',
+                    'AT+CGCONTRDP=2': '+CGCONTRDP: 2,6,"ims.MNC000.MCC460.GPRS",'
+                                      '"fe80::1234",,,,"2001:db8::1","2001:db8::2"\r\nOK',
+                }
+                return responses[command]
+
+        (definition, context), = active_runtime_contexts(AT(), 'IMS')
+        self.assertEqual((definition.cid, definition.pdp_type, definition.apn), (2, 'IPV4V6', 'ims'))
+        self.assertEqual(context.cid, 2)
+        self.assertEqual([str(address) for address in context.pcscf], ['2001:db8::1', '2001:db8::2'])
+
     def test_finds_only_matching_stable_ipv6_interface_for_ims(self):
         context, = runtime_contexts('+CGCONTRDP: 2,6,"ims",'
                                     '"254.128.0.0.0.0.0.0.24.235.243.180.179.141.188.150.'
