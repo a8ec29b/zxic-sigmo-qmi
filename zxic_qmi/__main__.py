@@ -40,9 +40,9 @@ def main():
         voice = VoiceUSSD(at, time.monotonic) if args.experimental_ussd else None
         if voice:
             at.ussd_event = voice.notifications.put
-        wds = WDS(at)
         data_paths = list(Path(f'/sys/devices/zxic-qmi:1.{at.port}/net').glob('*/qmi/aggregation'))
         wda = WDA(data_paths[0], at.port) if len(data_paths) == 1 else None
+        wds = WDS(at, wda)
         control = Control(cat, wms, voice, wds, wda)
         scan = NetworkScan(args.device)
         dispatcher = Dispatcher(uim, dms, control, nas, cat=cat, wms=wms, scan=scan, voice=voice, wds=wds, wda=wda)

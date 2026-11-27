@@ -62,7 +62,7 @@ def translate(frame, uim, dms=None, control=None, nas=None, cat=None, wms=None, 
         elif request.service == 0x05 and wms is not None:
             values = wms.request(request.client, request.message, request.tlvs)
         elif request.service == 0x01 and wds is not None:
-            values = wds.request(request.message, request.tlvs)
+            values = wds.request(request.client, request.message, request.tlvs)
         elif request.service == 0x1A and wda is not None:
             values = wda.request(request.message, request.tlvs)
         else:

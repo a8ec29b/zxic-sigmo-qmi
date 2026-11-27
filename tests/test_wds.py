@@ -1,10 +1,13 @@
 import struct
+import tempfile
 import unittest
+from pathlib import Path
 
 from test_uim import decode_response
 from zxic_qmi.control import Control
 from zxic_qmi.qmux import translate
 from zxic_qmi.wds import WDS
+from zxic_qmi.wda import WDA
 
 
 def request(message, tlvs=()):
@@ -39,6 +42,42 @@ class WDSTest(unittest.TestCase):
     def test_control_allocates_wds_only_when_available(self):
         self.assertIn(1, Control(wds=WDS(AT())).clients)
         self.assertNotIn(1, Control().clients)
+
+    def test_mux_and_ip_family_are_per_client_and_released(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'aggregation'
+            path.write_text('5')
+            path.with_name('add_mux').write_text('0x02\n')
+            wds = WDS(AT(), WDA(path, 4))
+            control = Control(wds=wds)
+            for client, family in ((1, 4), (2, 6)):
+                control.request(0x22, {1: b'\x01'})
+                wds.request(client, 0xA2, {0x10: struct.pack('<II', 2, 4), 0x11: b'\x02'})
+                wds.request(client, 0x4D, {1: bytes([family])})
+            self.assertEqual(wds.bindings, {1: 2, 2: 2})
+            self.assertEqual(wds.families, {1: 4, 2: 6})
+            control.request(0x23, {1: b'\x01\x01'})
+            self.assertEqual(control.request(0x22, {1: b'\x01'}), [(1, b'\x01\x01')])
+            self.assertNotIn(1, wds.bindings)
+            self.assertNotIn(1, wds.families)
+            self.assertEqual(wds.bindings[2], 2)
+
+    def test_invalid_mux_binding_does_not_succeed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'aggregation'
+            path.write_text('5')
+            path.with_name('add_mux').write_text('0x02\n')
+            wds = WDS(AT(), WDA(path, 4))
+            for tlvs in (
+                [(0x10, struct.pack('<II', 2, 3)), (0x11, b'\x02')],
+                [(0x11, b'\x03')],
+                [(0x11, b'\x02'), (0x12, b'\x01')],
+            ):
+                result = decode_response(translate(request(0xA2, tlvs), None, wds=wds))[2][2]
+                self.assertEqual(result, struct.pack('<HH', 1, 94))
+            path.write_text('0')
+            result = decode_response(translate(request(0xA2, [(0x11, b'\x02')]), None, wds=wds))[2][2]
+            self.assertEqual(result, struct.pack('<HH', 1, 94))
 
 
 if __name__ == '__main__':

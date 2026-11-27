@@ -10,6 +10,7 @@ class Control:
         self.cat = cat
         self.wms = wms
         self.voice = voice
+        self.wds = wds
         if cat is not None:
             self.clients[10] = set()
         if wms is not None:
@@ -45,6 +46,8 @@ class Control:
                 self.wms.release(value[1])
             if value[0] == 9:
                 self.voice.release(value[1])
+            if value[0] == 1:
+                self.wds.release(value[1])
             return [(1, value)]
         if message == 0x27:
             return []
