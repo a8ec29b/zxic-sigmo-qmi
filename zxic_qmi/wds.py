@@ -1,0 +1,35 @@
+"""Expose current AT PDP definitions as read-only QMI WDS profiles."""
+from .pdp import context_definitions
+from .uim import Malformed, Unsupported
+
+
+class WDS:
+    def __init__(self, at):
+        self.at = at
+
+    def request(self, message, tlvs):
+        if message == 0x2A:
+            profile_type = tlvs.get(0x10, b'\0')
+            if len(profile_type) != 1:
+                raise Malformed()
+            if profile_type != b'\0':
+                raise Unsupported()
+            definitions = context_definitions(self.at.at('AT+CGDCONT?'))
+            entries = b''.join(bytes((0, item.cid, 0)) for item in definitions)
+            return [(1, bytes((len(definitions),)) + entries)]
+        if message == 0x2B:
+            profile = tlvs[1]
+            if len(profile) != 2:
+                raise Malformed()
+            if profile[0] != 0:
+                raise Unsupported()
+            definitions = context_definitions(self.at.at('AT+CGDCONT?'))
+            definition = next((item for item in definitions if item.cid == profile[1]), None)
+            if definition is None:
+                raise Malformed()
+            values = [(0x14, definition.apn.encode('ascii'))]
+            pdp_type = {'IP': 0, 'IPV6': 2, 'IPV4V6': 3, 'NON-IP': 4}.get(definition.pdp_type)
+            if pdp_type is not None:
+                values.append((0x11, bytes((pdp_type,))))
+            return values
+        raise Unsupported()

@@ -13,6 +13,7 @@ from .stk import CAT
 from .uim import UIM
 from .usb_at import USBAT
 from .wms import WMS
+from .wds import WDS
 from .ussd import VoiceUSSD
 
 
@@ -37,9 +38,10 @@ def main():
         voice = VoiceUSSD(at, time.monotonic) if args.experimental_ussd else None
         if voice:
             at.ussd_event = voice.notifications.put
-        control = Control(cat, wms, voice)
+        wds = WDS(at)
+        control = Control(cat, wms, voice, wds)
         scan = NetworkScan(args.device)
-        dispatcher = Dispatcher(uim, dms, control, nas, cat=cat, wms=wms, scan=scan, voice=voice)
+        dispatcher = Dispatcher(uim, dms, control, nas, cat=cat, wms=wms, scan=scan, voice=voice, wds=wds)
         try:
             with open(args.bridge, 'r+b', buffering=0) as bridge:
                 while True:
