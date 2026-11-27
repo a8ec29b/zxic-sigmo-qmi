@@ -4,6 +4,7 @@ import json
 import argparse
 import os
 from pathlib import Path
+import pwd
 import signal
 import socket
 import stat
@@ -37,10 +38,49 @@ class Supervisor:
         return self.start()
 
 
+class SigmoSupervisor:
+    def __init__(self, executable, uid, log):
+        self.executable = executable
+        self.user = pwd.getpwuid(uid)
+        self.log = log
+        self.child = None
+
+    def status(self):
+        return {'running': self.child is not None and self.child.poll() is None,
+                'pid': self.child.pid if self.child is not None else None,
+                'exit_code': self.child.poll() if self.child is not None else None}
+
+    def start(self):
+        if self.child is not None and self.child.poll() is None:
+            return self.status()
+        user = self.user
+        environment = {'HOME': user.pw_dir, 'USER': user.pw_name, 'LOGNAME': user.pw_name,
+                       'PATH': '/usr/local/bin:/usr/bin:/bin', 'XDG_RUNTIME_DIR': f'/run/user/{user.pw_uid}'}
+        command = ['setpriv', '--reuid', str(user.pw_uid), '--regid', str(user.pw_gid), '--init-groups',
+                   '--bounding-set=-all,+net_admin', '--inh-caps=-all,+net_admin',
+                   '--ambient-caps=+net_admin', '--no-new-privs', str(self.executable),
+                   '-listen-address', '127.0.0.1:9527', '-debug']
+        self.child = subprocess.Popen(command, stdout=self.log, stderr=subprocess.STDOUT,
+                                      env=environment, cwd=Path(__file__).resolve().parent.parent,
+                                      start_new_session=True)
+        return self.status()
+
+    def stop(self):
+        if self.child is not None and self.child.poll() is None:
+            self.child.terminate()
+            self.child.wait(timeout=30)
+        return self.status()
+
+    def restart(self):
+        self.stop()
+        return self.start()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('device', help='USB 设备名')
     parser.add_argument('--sim-command', choices=('zsim', 'zsim-quoted', 'csim', 'csim-quoted'), default='zsim')
+    parser.add_argument('--sigmo', type=Path, help='Sigmo 可执行文件；允许通过管理器启动并授予网络管理能力')
     args = parser.parse_args()
     if os.geteuid() != 0 or 'PKEXEC_UID' not in os.environ:
         raise SystemExit('请使用 pkexec 启动桥接管理器')
@@ -66,6 +106,11 @@ def main():
     fd = os.open(logpath, flags, 0o600)
     os.fchown(fd, uid, -1)
     os.fchmod(fd, 0o600)
+    sigmo_fd = None
+    if args.sigmo is not None:
+        sigmo_fd = os.open(runtime / 'zxic-sigmo.log', flags, 0o600)
+        os.fchown(sigmo_fd, uid, -1)
+        os.fchmod(sigmo_fd, 0o600)
     script = Path(__file__).resolve().parent / 'experiment-bridge.sh'
     stopping = False
 
@@ -82,6 +127,8 @@ def main():
         server.listen(4)
         server.settimeout(1)
         supervisor = Supervisor(script, args.device, log, args.sim_command)
+        sigmo_log = os.fdopen(sigmo_fd, 'a', buffering=1) if sigmo_fd is not None else None
+        sigmo = SigmoSupervisor(args.sigmo.resolve(), uid, sigmo_log) if sigmo_log else None
         try:
             supervisor.start()
             print(f'桥接管理器运行中；日志: {logpath}；按 Ctrl+C 停止。', flush=True)
@@ -101,6 +148,8 @@ def main():
                             result = supervisor.status()
                         elif command == 'restart':
                             result = supervisor.restart()
+                        elif command in ('sigmo-status', 'sigmo-start', 'sigmo-stop', 'sigmo-restart') and sigmo:
+                            result = getattr(sigmo, command.removeprefix('sigmo-'))()
                         else:
                             result = {'error': 'unsupported command'}
                         connection.sendall((json.dumps(result) + '\n').encode())
@@ -111,9 +160,14 @@ def main():
                             pass
         finally:
             try:
-                supervisor.stop()
+                if sigmo:
+                    sigmo.stop()
+                    sigmo_log.close()
             finally:
-                endpoint.unlink(missing_ok=True)
+                try:
+                    supervisor.stop()
+                finally:
+                    endpoint.unlink(missing_ok=True)
 
 
 if __name__ == '__main__':

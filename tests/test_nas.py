@@ -20,6 +20,21 @@ class FakeAT:
 
 
 class NASTest(unittest.TestCase):
+    def test_serving_cell_earfcn_matches_registration(self):
+        at = FakeAT('+CEREG: 2,1,"59AC","04309168",7,0\r\nOK', '')
+        at.responses['AT+ZEMSCIQ=1'] = '+ZEMSCIQ: 1,16,70291816,255,22956,"46000",259,39148,40,44,25,255,5,0,0\r\nOK'
+        self.assertEqual(dict(NAS(at).request(0x43, {}))[0x27], struct.pack('<I', 39148))
+
+    def test_stale_or_unregistered_cell_does_not_supply_earfcn(self):
+        from zxic_qmi.uim import Unsupported
+        for registration in ('+CEREG: 2,1,"59AD","04309168",7\r\nOK',
+                             '+CEREG: 2,1,"59AC","04309169",7\r\nOK',
+                             '+CEREG: 2,2\r\nOK'):
+            at = FakeAT(registration, '')
+            at.responses['AT+ZEMSCIQ=1'] = '+ZEMSCIQ: 1,16,70291816,255,22956,"46000",259,39148,40,44,25,255,5,0,0\r\nOK'
+            with self.assertRaises(Unsupported):
+                NAS(at).request(0x43, {})
+
     def test_unknown_signal_reports_no_radio_measurements(self):
         class NoSignal:
             def at(self, command):
