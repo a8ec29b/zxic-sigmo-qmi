@@ -45,6 +45,7 @@ def main():
                 while True:
                     timeout = dispatcher.timeout()
                     ready, _, _ = select.select([bridge.fileno()], [], [], min(timeout, 0.2) if timeout is not None else 0.2)
+                    at.check_health()
                     if ready:
                         replies = dispatcher.submit(os.read(bridge.fileno(), 65536))
                     else:

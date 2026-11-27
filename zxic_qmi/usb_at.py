@@ -17,7 +17,7 @@ usb.libusb_bulk_transfer.argtypes = [ptr,c.c_ubyte,ptr,c.c_int,c.POINTER(c.c_int
 class USBAT:
     def __init__(self, device):
         self.path=pathlib.Path('/sys/bus/usb/devices')/device; self.ctx=ptr(); self.handle=ptr(); self.channel=0; self.lock=threading.Lock(); self.port=3 if (self.path/'idProduct').read_text().strip() == '0536' else 4
-        self.atr=None; self.lines=b''; self.atr_mode=None; self.monitor_stop=threading.Event(); self.monitor=None; self.stk_event=None; self.sms_event=None; self.sms_pending=False; self.ussd_event=None
+        self.atr=None; self.lines=b''; self.atr_mode=None; self.monitor_stop=threading.Event(); self.monitor=None; self.monitor_error=None; self.stk_event=None; self.sms_event=None; self.sms_pending=False; self.ussd_event=None
     def __enter__(self):
         if usb.libusb_init(c.byref(self.ctx)) != 0: raise RuntimeError('无法初始化 USB')
         bus=int((self.path/'busnum').read_text()); address=int((self.path/'devnum').read_text())
@@ -40,9 +40,10 @@ class USBAT:
         try:
             if self.monitor:
                 self.monitor_stop.set(); self.monitor.join()
-            if self.atr_mode == 0:
-                self.at('AT+ZCARDATR=0')
-            if self.channel: self.at('AT+CCHC='+str(self.channel))
+            if self.monitor_error is None:
+                if self.atr_mode == 0:
+                    self.at('AT+ZCARDATR=0')
+                if self.channel: self.at('AT+CCHC='+str(self.channel))
         finally:
             usb.libusb_release_interface(self.handle,self.port); usb.libusb_close(self.handle); usb.libusb_exit(self.ctx)
     def read(self, timeout):
@@ -87,9 +88,15 @@ class USBAT:
         self.monitor=threading.Thread(target=self._monitor_atr,daemon=True)
         self.monitor.start()
     def _monitor_atr(self):
-        while not self.monitor_stop.wait(0.05):
-            with self.lock:
-                self.read(20)
+        try:
+            while not self.monitor_stop.wait(0.05):
+                with self.lock:
+                    self.read(20)
+        except RuntimeError as error:
+            self.monitor_error = error
+    def check_health(self):
+        if self.monitor_error is not None:
+            raise RuntimeError('USB AT 监听已停止') from self.monitor_error
     def at(self,command,timeout=10):
         with self.lock:
             return self._at(command,timeout)

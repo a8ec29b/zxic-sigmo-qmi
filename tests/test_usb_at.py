@@ -8,6 +8,19 @@ from zxic_qmi.usb_at import USBAT
 
 
 class ATRTest(unittest.TestCase):
+    def test_monitor_failure_is_reported_to_main_loop(self):
+        at = object.__new__(USBAT)
+        at.lock = threading.Lock()
+        at.monitor_stop = threading.Event()
+        at.monitor_error = None
+        def disconnect(_timeout):
+            raise RuntimeError('USB 读取失败：-4')
+        at.read = disconnect
+        at._monitor_atr()
+        with self.assertRaisesRegex(RuntimeError, 'USB AT 监听已停止') as error:
+            at.check_health()
+        self.assertIn('-4', str(error.exception.__cause__))
+
     def test_get_atr_queries_current_value_and_discards_old_value(self):
         at = object.__new__(USBAT)
         at.lock, at.lines, at.atr, at.stk_event = threading.Lock(), b'', b'old', None
