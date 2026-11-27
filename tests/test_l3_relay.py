@@ -1,11 +1,44 @@
 import ipaddress
 import socket
+import threading
 import unittest
 
-from zxic_qmi.l3_relay import forward_once
+from zxic_qmi.l3_relay import Heartbeat, forward_once, handshake
 
 
 class L3RelayTest(unittest.TestCase):
+    def test_handshake_requires_echo_from_device(self):
+        address = ipaddress.IPv6Address('2001:db8::1')
+        host, device = socket.socketpair(type=socket.SOCK_DGRAM)
+        self.addCleanup(host.close)
+        self.addCleanup(device.close)
+        responder = threading.Thread(target=lambda: device.send(device.recv(100)))
+        responder.start()
+        handshake(host, address, timeout=1)
+        responder.join()
+
+    def test_heartbeat_probes_and_expires_without_ack(self):
+        address = ipaddress.IPv6Address('2001:db8::1')
+
+        class UDP:
+            def __init__(self):
+                self.sent = []
+            def send(self, data):
+                self.sent.append(data)
+
+        now = [0]
+        udp = UDP()
+        heartbeat = Heartbeat(udp, address, lambda: now[0])
+        self.assertEqual(heartbeat.timeout(), 3)
+        now[0] = 3
+        self.assertEqual(heartbeat.timeout(), 3)
+        self.assertEqual(udp.sent, [b'ZXIC1' + address.packed])
+        now[0] = 11
+        heartbeat.ack()
+        now[0] = 23
+        with self.assertRaises(TimeoutError):
+            heartbeat.timeout()
+
     def test_ipv6_forwarding_and_address_filtering(self):
         local = ipaddress.IPv6Address('2001:db8::1')
         remote = ipaddress.IPv6Address('2001:db8::2')

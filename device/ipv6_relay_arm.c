@@ -1,0 +1,106 @@
+/* IPv6 packet relay for the ZXIC device's ARM Linux userspace. */
+struct sockaddr_in { unsigned short family; unsigned char port[2], ip[4], zero[8]; };
+struct sockaddr_ll { unsigned short family, protocol; int ifindex; unsigned short hatype; unsigned char pkttype, halen, addr[8]; };
+struct ifreq { char name[16]; int index; char rest[20]; };
+struct pollfd { int fd; short events, revents; };
+
+void *memset(void *dst, int value, unsigned int n) {
+    unsigned char *p = dst; while (n--) *p++ = (unsigned char)value; return dst;
+}
+static long call(long nr, long a, long b, long c, long d, long e, long f) {
+    register long r0 __asm__("r0") = a, r1 __asm__("r1") = b, r2 __asm__("r2") = c;
+    register long r3 __asm__("r3") = d, r4 __asm__("r4") = e, r5 __asm__("r5") = f, r7 __asm__("r7") = nr;
+    __asm__ volatile("svc 0" : "+r"(r0) : "r"(r1), "r"(r2), "r"(r3), "r"(r4), "r"(r5), "r"(r7) : "memory");
+    return r0;
+}
+static void finish(int code) { call(1, code, 0, 0, 0, 0, 0); __builtin_unreachable(); }
+static int equal(const unsigned char *a, const unsigned char *b, int len) {
+    for (int i = 0; i < len; i++) if (a[i] != b[i]) return 0;
+    return 1;
+}
+static int decimal(const char **text, int limit) {
+    const char *s = *text; int n = 0, digits = 0;
+    while (*s >= '0' && *s <= '9') {
+        n = n * 10 + *s++ - '0';
+        if (n > limit) return -1;
+        digits++;
+    }
+    *text = s; return digits ? n : -1;
+}
+static int ipv4(const char *s, unsigned char *out) {
+    for (int i = 0; i < 4; i++) {
+        int n = decimal(&s, 255);
+        if (n < 0 || (i < 3 ? *s++ != '.' : *s != 0)) return 0;
+        out[i] = n;
+    }
+    return 1;
+}
+static int hex(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+static int source_ip(const char *s, unsigned char *out) {
+    for (int i = 0; i < 16; i++) {
+        if (!s[0] || !s[1]) return 0;
+        int a = hex(s[0]), b = hex(s[1]);
+        if (a < 0 || b < 0) return 0;
+        out[i] = (a << 4) | b; s += 2;
+    }
+    return *s == 0;
+}
+static int valid_packet(const unsigned char *p, long n) {
+    return n >= 40 && n <= 1400 && p[0] >> 4 == 6 &&
+        n == 40 + ((int)p[4] << 8) + p[5];
+}
+
+__attribute__((used, noreturn)) static void run(unsigned long *stack) {
+    char **argv = (char **)(stack + 1); const char *port_text;
+    struct ifreq req = {{0}, 0, {0}};
+    struct sockaddr_in local = {2, {0}, {0}, {0}}, peer, last_peer;
+    struct sockaddr_ll link = {17, 0xdd86, 0, 0, 0, 0, {0}}, incoming;
+    struct pollfd fds[2]; unsigned char buf[1500], ims_ip[16], peer_ip[4]; unsigned int size;
+    int ready = 0, port;
+    if (*stack != 6) finish(10);
+    for (int i = 0; argv[1][i]; i++) {
+        if (i >= 15) finish(10);
+        req.name[i] = argv[1][i];
+    }
+    port_text = argv[3]; port = decimal(&port_text, 65535);
+    if (!req.name[0] || !ipv4(argv[2], local.ip) || port <= 0 || *port_text ||
+        !ipv4(argv[4], peer_ip) || !source_ip(argv[5], ims_ip)) finish(10);
+    local.port[0] = port >> 8; local.port[1] = port;
+    long udp = call(281, 2, 2, 0, 0, 0, 0), packet = call(281, 17, 2, 0xdd86, 0, 0, 0);
+    if (udp < 0 || packet < 0) finish(1);
+    if (call(54, packet, 0x8933, (long)&req, 0, 0, 0) < 0) finish(2);
+    link.ifindex = req.index;
+    if (call(282, packet, (long)&link, sizeof(link), 0, 0, 0) < 0 ||
+        call(282, udp, (long)&local, sizeof(local), 0, 0, 0) < 0) finish(3);
+    fds[0] = (struct pollfd){udp, 1, 0}; fds[1] = (struct pollfd){packet, 1, 0};
+    for (;;) {
+        if (call(168, (long)fds, 2, -1, 0, 0, 0) < 0) finish(4);
+        if (fds[0].revents & 1) {
+            size = sizeof(peer); long n = call(292, udp, (long)buf, sizeof(buf), 0, (long)&peer, (long)&size);
+            if (n < 0) finish(5);
+            if (!equal(peer.ip, peer_ip, 4)) continue;
+            if (n == 21 && equal(buf, (const unsigned char *)"ZXIC1", 5) && equal(buf + 5, ims_ip, 16)) {
+                last_peer = peer; ready = 1;
+                if (call(290, udp, (long)buf, n, 0, (long)&peer, sizeof(peer)) != n) finish(5);
+                continue;
+            }
+            if (!ready || !equal(peer.port, last_peer.port, 2) || !valid_packet(buf, n) ||
+                !equal(buf + 8, ims_ip, 16)) continue;
+            if (call(290, packet, (long)buf, n, 0, (long)&link, sizeof(link)) != n) finish(6);
+        }
+        if (fds[1].revents & 1) {
+            size = sizeof(incoming); long n = call(292, packet, (long)buf, sizeof(buf), 0, (long)&incoming, (long)&size);
+            if (n < 0) finish(7);
+            if (!ready || incoming.pkttype == 4 || !valid_packet(buf, n) || !equal(buf + 24, ims_ip, 16)) continue;
+            if (call(290, udp, (long)buf, n, 0, (long)&last_peer, sizeof(last_peer)) != n) finish(7);
+        }
+    }
+}
+__attribute__((naked, noreturn)) void _start(void) {
+    __asm__ volatile("mov r0, sp\n b run");
+}
