@@ -58,7 +58,7 @@ USSD 调查：Sigmo 使用 QMI Voice 同步发起请求、单独应答及取消�
 
 本轮只读设备检查中，`CGDCONT?` 列出 CID 1 的 `web` 和 CID 2 的 `ims`，`CGACT?` 显示两者均未激活；对两者执行 `CGCONTRDP` 查询均返回 CME 100，`CGPADDR` 只返回 CID 而无地址。`ZPDPACT=?` 和 `ZPDPDEACT=?` 返回 CME 6003，不能据此推断写命令不可用或获得其参数。新增 `pdp.py` 解析运行时上下文及 DNS、P-CSCF，并按 wwan-go WDS 定义编码部分字段；测试使用的是已有项目的合成示例而非当前卡的活动承载。IPv6 地址没有已知前缀时不输出 QMI 本地地址，链路本地地址也不当作全局地址；设备侧实际接口、SLAAC 结果与主机数据链路仍未接入。
 
-数据链路原型：当前 `wwan-go` 从 QMI 端口的父设备及其父级的 `net` 目录查找网卡。内核模块新增默认关闭的 `data_port=1` 实验选项，在 QMI 父设备旁创建原始 IP 网络接口，并通过 `/dev/zxic-ip-bridge` 与用户态逐包交换；未打开数据口时 carrier 关闭。主机端 `python3 -m zxic_qmi.l3_relay` 可通过连接的 UDP socket 转发指定 IPv6 地址的报文，协议参照旧项目的设备端 IMS 转发实验。内核模块已针对当前内核编译，用户态用本地 socketpair 验证双向报文和地址过滤；新模块尚未加载，也没有测试真实设备数据流、Sigmo 发现、接口配置、断线恢复、多 PDP 隔离或对端可用性。打开数据口只表示用户态进程已连接，并不证明 PDP 或 UDP 对端可用，生产接入前需将 carrier 与实际承载生命周期绑定。
+数据链路原型：当前 `wwan-go` 从 QMI 端口的父设备及其父级的 `net` 目录查找网卡。实验启动脚本加载内核模块时启用 `data_port=1`，在 QMI 父设备旁创建原始 IP 网络接口，并将 `/dev/zxic-ip-bridge` 交给启动者以便用户态逐包交换；未打开数据口时 carrier 关闭。实机重启后已创建 `zxic0`，它出现在 `wwan0qmi0/device/device/net`，即上述发现路径；尚未确认 Sigmo 的完整发现和连接行为。主机端 `python3 -m zxic_qmi.l3_relay` 可通过连接的 UDP socket 转发指定 IPv6 地址的报文，协议参照旧项目的设备端 IMS 转发实验。主机转发进程已连接设备并打开数据口，随后停止；用户态用本地 socketpair 验证双向报文和地址过滤。真实设备数据流、接口配置、断线恢复及多 PDP 隔离尚未验证。打开数据口只表示用户态进程已连接，并不证明 PDP 或 UDP 对端可用，生产接入前需将 carrier 与实际承载生命周期绑定。
 
 实验设备端程序 `device/ipv6_relay_arm.c` 接收 WAN 接口、设备 ECM IPv4、UDP 端口、主机 ECM IPv4 和 32 位十六进制 IMS IPv6 地址作为参数。主机先等待设备回显握手，再打开数据口，并定期检查心跳；心跳只能说明转发进程响应，不能证明 PDP 已建立。设备端以单调时钟检查心跳租期，超过约 15 秒没有有效握手时停止转发，收到新的握手后恢复。
 

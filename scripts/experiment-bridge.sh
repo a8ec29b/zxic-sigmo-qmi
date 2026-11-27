@@ -25,7 +25,7 @@ if [ ! -r "/sys/bus/usb/devices/$device/idVendor" ] ||
 fi
 
 modprobe wwan
-insmod "$project/kernel/zxic_wwan.ko"
+insmod "$project/kernel/zxic_wwan.ko" data_port=1
 worker=
 cleanup() {
     if [ -n "$worker" ]; then
@@ -66,5 +66,7 @@ fi
 udevadm settle --timeout=5
 chown "$PKEXEC_UID" "$port"
 chmod 0600 "$port"
+chown "$PKEXEC_UID" /dev/zxic-ip-bridge
+chmod 0600 /dev/zxic-ip-bridge
 echo "实验 QMI 端口: $port；按 Ctrl+C 停止并清理。"
 wait "$worker"
