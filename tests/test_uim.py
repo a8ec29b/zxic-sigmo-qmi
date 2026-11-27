@@ -308,6 +308,30 @@ if __name__ == '__main__':
     unittest.main()
 
 class AuthenticateTest(unittest.TestCase):
+    def test_apdu_command_formats_are_selected_without_retry(self):
+        class FormatAT:
+            def __init__(self):
+                self.commands = []
+            def at(self, command):
+                self.commands.append(command)
+                name = 'CSIM' if command.startswith('AT+CSIM') else 'ZSIM'
+                return f'+{name}: 4,"9000"\r\nOK\r\n'
+
+        tlvs = {0x10: b'\x00', 0x02: b'\x04\x00\x00\xa4\x00\x00'}
+        formats = {
+            'zsim': 'AT+ZSIM=8,00A40000,0',
+            'zsim-quoted': 'AT+ZSIM=8,"00A40000",0',
+            'csim': 'AT+CSIM=8,00A40000',
+            'csim-quoted': 'AT+CSIM=8,"00A40000"',
+        }
+        for mode, expected in formats.items():
+            with self.subTest(mode=mode):
+                at = FormatAT()
+                uim = UIM(at, sim_command=mode)
+                self.assertEqual(uim.send(tlvs)[0][1], b'\x02\x00\x90\x00')
+                self.assertEqual(at.commands, [expected])
+                uim.shutdown()
+
     def test_failed_transport_is_not_replayed_after_restart(self):
         class FailedAT(FakeAT):
             def at(self, command):

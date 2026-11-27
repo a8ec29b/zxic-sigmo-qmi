@@ -22,13 +22,15 @@ def main():
     parser.add_argument('--bridge', default='/dev/zxic-qmi-bridge')
     parser.add_argument('--wms-db', default='state/wms.sqlite3')
     parser.add_argument('--auth-db', default='state/auth.sqlite3')
+    parser.add_argument('--sim-command', choices=('zsim', 'zsim-quoted', 'csim', 'csim-quoted'), default='zsim',
+                        help='SIM APDU command and quoting format; CSIM modes are experimental')
     parser.add_argument('--experimental-ussd', action='store_true', help='enable unverified QMI Voice USSD translation')
     args = parser.parse_args()
     signal.signal(signal.SIGTERM, lambda *_: raise_exit())
     with USBAT(args.device) as at:
         at.start_atr_notifications()
         os.makedirs(os.path.dirname(os.path.abspath(args.auth_db)), exist_ok=True)
-        uim, dms, nas = UIM(at, args.auth_db), DMS(at), NAS(at)
+        uim, dms, nas = UIM(at, args.auth_db, args.sim_command), DMS(at), NAS(at)
         cat = CAT(uim)
         os.makedirs(os.path.dirname(os.path.abspath(args.wms_db)), exist_ok=True)
         wms = WMS(at, args.wms_db)

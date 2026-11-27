@@ -43,8 +43,9 @@ def _ber_items(data):
 
 
 class UIM:
-    def __init__(self, at, auth_database=':memory:'):
+    def __init__(self, at, auth_database=':memory:', sim_command='zsim'):
         self.at = at
+        self.sim_command = sim_command
         self.lock = threading.Lock()
         self.channels = set()
         self.euicc_channels = set()
@@ -358,8 +359,11 @@ class UIM:
             except sqlite3.Error as error:
                 raise RuntimeError('unable to record authentication attempt') from error
         data = command.hex().upper()
-        result = self.at.at(f'AT+ZSIM={len(data)},{data},0')
-        match = re.search(r'\+ZSIM:\s*(\d+),"?([0-9a-fA-F]+)"?(?:,(\d+))?', result)
+        name = 'CSIM' if self.sim_command.startswith('csim') else 'ZSIM'
+        argument = f'"{data}"' if self.sim_command.endswith('-quoted') else data
+        suffix = ',0' if name == 'ZSIM' else ''
+        result = self.at.at(f'AT+{name}={len(data)},{argument}{suffix}')
+        match = re.search(r'\+' + name + r':\s*(\d+),"?([0-9a-fA-F]+)"?(?:,(\d+))?', result)
         if not match or int(match.group(1)) != len(match.group(2)) or match.group(3) not in (None, '0'):
             raise RuntimeError('invalid ZSIM response')
         response = bytes.fromhex(match.group(2))
