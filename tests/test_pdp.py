@@ -1,10 +1,26 @@
 import unittest
 import ipaddress
 
-from zxic_qmi.pdp import qmi_runtime_tlvs, runtime_contexts
+from zxic_qmi.pdp import ipv6_interface, qmi_runtime_tlvs, runtime_contexts
 
 
 class PDPTest(unittest.TestCase):
+    def test_finds_only_matching_stable_ipv6_interface_for_ims(self):
+        context, = runtime_contexts('+CGCONTRDP: 2,6,"ims",'
+                                    '"254.128.0.0.0.0.0.0.24.235.243.180.179.141.188.150.'
+                                    '0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0"')
+        lines = ('20010db80000000018ebf3b4b38dbc96 06 7e 00 80 wan2\n'
+                 'fe8000000000000018ebf3b4b38dbc96 06 40 20 80 wan2\n'
+                 '20010db80000000018ebf3b4b38dbc96 05 40 00 80 wan1\n')
+        actual = ipv6_interface(context, 'wan2', lines)
+        self.assertEqual(str(actual), '2001:db8::18eb:f3b4:b38d:bc96/126')
+        self.assertEqual(dict(qmi_runtime_tlvs(context, 6, actual))[0x25], actual.ip.packed + b'\x7e')
+        self.assertIsNone(ipv6_interface(context, 'wan3', lines))
+        self.assertIsNone(ipv6_interface(context, 'wan2', lines +
+                          '20010db90000000018ebf3b4b38dbc96 06 40 00 80 wan2\n'))
+        self.assertIsNone(ipv6_interface(context, 'wan2',
+                          '20010db80000000018ebf3b4b38dbc96 06 7e 00 40 wan2\n'))
+
     def test_inactive_context_does_not_create_runtime(self):
         self.assertEqual(runtime_contexts('\r\nOK\r\n'), [])
 

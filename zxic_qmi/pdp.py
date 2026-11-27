@@ -63,6 +63,30 @@ def runtime_contexts(response):
     return contexts
 
 
+def ipv6_interface(context, interface, proc_if_inet6):
+    """Find the global address belonging to a PDP's reported IPv6 identifier.
+
+    The caller must establish that interface belongs to context.cid.
+    """
+    local = context.local
+    if not isinstance(local, ipaddress.IPv6Address):
+        return None
+    matches = []
+    for line in proc_if_inet6.splitlines():
+        fields = line.split()
+        if len(fields) != 6 or fields[5] != interface:
+            continue
+        raw, _index, prefix, scope, flags, _name = fields
+        address = ipaddress.IPv6Address(int(raw, 16))
+        prefix, scope, flags = int(prefix, 16), int(scope, 16), int(flags, 16)
+        if (len(raw) != 32 or not 0 < prefix <= 128 or scope != 0 or flags & 0x68 or
+                address.is_unspecified or address.is_multicast or address.is_loopback or address.is_link_local):
+            continue
+        if (local.is_link_local and address.packed[8:] == local.packed[8:]) or address == local:
+            matches.append(ipaddress.IPv6Interface(f'{address}/{prefix}'))
+    return matches[0] if len(matches) == 1 else None
+
+
 def qmi_runtime_tlvs(context, family, local=None):
     """Encode known fields for WDS Get Runtime Settings.
 

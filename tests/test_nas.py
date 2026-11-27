@@ -29,6 +29,12 @@ class NASTest(unittest.TestCase):
         self.assertEqual(NAS(at).request(0x4F, {}), [])
         self.assertEqual(at.asserted, 'AT+CSQ')
 
+    def test_vendor_signal_code_does_not_fail_status_query(self):
+        class VendorSignal:
+            def at(self, command):
+                return '+CSQ: 144,99,17\r\nOK\r\n'
+        self.assertEqual(NAS(VendorSignal()).request(0x4F, {}), [])
+
     def test_roaming_registered_lte(self):
         at = FakeAT('+CEREG: 2,5,"1234","1234567",7\r\nOK', '+CGATT: 1\r\nOK')
         values = decode_response(translate(nas_request(), None, nas=NAS(at)))[2]

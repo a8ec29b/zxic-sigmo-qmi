@@ -31,9 +31,10 @@ class NAS:
             match = re.search(r'\+CSQ:\s*(\d+)\s*,', signal)
             if not match:
                 raise RuntimeError('missing signal response')
-            if int(match.group(1)) == 99:
-                return []
-            raise Unsupported()
+            # CSQ does not supply the complete LTE tuple required by QMI.
+            # An empty response keeps the status watcher alive without
+            # inventing the unavailable measurements.
+            return []
         if message != 0x24:
             raise Unsupported()
         registration = self.at.at('AT+CEREG?')

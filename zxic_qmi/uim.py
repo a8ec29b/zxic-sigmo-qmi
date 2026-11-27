@@ -283,10 +283,30 @@ class UIM:
         if len(tlvs[0x03]) != 4:
             raise Malformed()
         offset, length = struct.unpack('<HH', tlvs[0x03])
-        if offset > 0x7fff or not 1 <= length <= 255:
+        if offset > 0x7fff or length > 255 or offset + length > 0x8000:
             raise Unsupported()
         with self.file_access(tlvs) as (file_id, read):
-            sw, data = read(176, file_id, offset >> 8, offset & 255, length)
+            if length == 0:
+                sw, fcp = read(192, file_id, 0, 0, 15)
+                if sw != b'\x90\x00':
+                    return [(0x10, sw)]
+                fields = dict(_ber_items(dict(_ber_items(fcp))[0x62]))
+                size = int.from_bytes(fields[0x80], 'big')
+                if size < offset or size > 0x8000:
+                    raise Unsupported()
+                length = size - offset
+            data = b''
+            sw = b'\x90\x00'
+            while length:
+                count = min(length, 255)
+                sw, part = read(176, file_id, offset >> 8, offset & 255, count)
+                if sw != b'\x90\x00':
+                    break
+                if len(part) != count:
+                    raise RuntimeError('short SIM file response')
+                data += part
+                offset += count
+                length -= count
         values = [(0x10, sw)]
         if sw == b'\x90\x00':
             values.append((0x11, struct.pack('<H', len(data)) + data))
@@ -308,6 +328,8 @@ class UIM:
         try:
             command = b'\x00\xa4\x04\x00' + bytes([len(aid)]) + aid + b'\x00'
             selected = self._exchange(channel, command)
+            if selected[-2:] == b'\x6a\x86':
+                selected = self._exchange(channel, command[:3] + b'\x04' + command[4:])
             if selected[-2:] == b'\x6a\x82':
                 raise Unsupported()
             if selected[-2:] != b'\x90\x00' and selected[-2] not in (0x61, 0x9F):
@@ -350,9 +372,17 @@ class UIM:
         if len(command) == 39 and command[1:5] == b'\x88\x00\x81\x22' and command[5] == 16 and command[22] == 16:
             command += b'\x00'
         if command[1] == 0x88:
-            challenge = hashlib.sha256(command[1:]).digest()
+            previous = [hashlib.sha256(command[1:]).digest()]
+            if len(command) in (39, 40) and command[4] == 34 and command[5] == 16 and command[22] == 16:
+                data = command[5:39]
+                challenge = hashlib.sha256(b'AKA\0' + data).digest()
+                previous.append(hashlib.sha256(b'\x88\x00\x81\x22' + data + b'\x00').digest())
+            else:
+                challenge = previous[0]
             try:
                 with self.auth_db:
+                    if self.auth_db.execute('SELECT 1 FROM attempts WHERE digest IN (?, ?)', (previous[0], previous[-1])).fetchone():
+                        raise RuntimeError('authentication challenge already attempted')
                     self.auth_db.execute('INSERT INTO attempts VALUES (?)', (challenge,))
             except sqlite3.IntegrityError:
                 raise RuntimeError('authentication challenge already attempted') from None

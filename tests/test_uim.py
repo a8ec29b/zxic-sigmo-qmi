@@ -1,5 +1,6 @@
 import struct
 import unittest
+import hashlib
 import tempfile
 import os
 from contextlib import redirect_stdout
@@ -49,6 +50,47 @@ class FakeAT:
 
 
 class UIMTest(unittest.TestCase):
+    def test_open_retries_select_only_after_explicit_parameter_error(self):
+        aid = bytes.fromhex('A000000087100201')
+        class SelectAT(FakeAT):
+            def at(self, command):
+                self.commands.append(command)
+                if command == 'AT+ZSIM=10,0070000001,0':
+                    return '+ZSIM: 6,019000,0\r\nOK\r\n'
+                if command.startswith('AT+ZSIM='):
+                    apdu = bytes.fromhex(command.split(',')[1])
+                    if apdu[1:4] == b'\xa4\x04\x00':
+                        return '+ZSIM: 4,6A86,0\r\nOK\r\n'
+                    if apdu[1:4] == b'\xa4\x04\x04':
+                        return '+ZSIM: 4,9000,0\r\nOK\r\n'
+                    if apdu[1:3] == b'\x70\x80':
+                        return '+ZSIM: 4,9000,0\r\nOK\r\n'
+                raise RuntimeError('unexpected APDU')
+        at = SelectAT()
+        uim = UIM(at)
+        self.assertEqual(uim.open({0x10: bytes([len(aid)]) + aid}), [(0x10, b'\x01')])
+        self.assertEqual(len(at.commands), 3)
+        uim.shutdown()
+
+    def test_zero_length_reads_the_rest_of_transparent_file_in_chunks(self):
+        class FileAT(FakeAT):
+            def at(self, command):
+                self.commands.append(command)
+                if command == 'AT+CRSM=192,12258,0,0,15':
+                    return '+CRSM: 144,0,"62048002012D"\r\nOK\r\n'
+                if command == 'AT+CRSM=176,12258,0,0,255':
+                    return '+CRSM: 144,0,"' + 'AB' * 255 + '"\r\nOK\r\n'
+                if command == 'AT+CRSM=176,12258,0,255,46':
+                    return '+CRSM: 144,0,"' + 'CD' * 46 + '"\r\nOK\r\n'
+                raise RuntimeError(command)
+        at = FileAT()
+        uim = UIM(at)
+        tlvs = [(1, b'\x00\x00'), (2, b'\xe2\x2f\x02\x00\x3f'), (3, b'\0\0\0\0')]
+        result = decode_response(translate(request(0x20, tlvs), uim))[2]
+        self.assertEqual(result[0x11], struct.pack('<H', 301) + b'\xab' * 255 + b'\xcd' * 46)
+        self.assertEqual(len(at.commands), 3)
+        uim.shutdown()
+
     def test_atr_notification_and_qmi_response(self):
         at = FakeAT()
         uim = UIM(at)
@@ -308,6 +350,40 @@ if __name__ == '__main__':
     unittest.main()
 
 class AuthenticateTest(unittest.TestCase):
+    def test_same_aka_challenge_with_different_apdu_parameters_is_not_replayed(self):
+        class FailedAT:
+            def __init__(self):
+                self.commands = []
+            def at(self, command):
+                self.commands.append(command)
+                raise RuntimeError('transport lost')
+
+        data = b'\x10' + bytes(range(16)) + b'\x10' + bytes(range(16))
+        first_command = b'\x00\x88\x00\x81\x22' + data + b'\x00'
+        second_command = b'\x00\x88\x00\x80\x22' + data
+        def request_for(command):
+            return {0x10: b'\x00', 0x02: len(command).to_bytes(2, 'little') + command}
+        with tempfile.TemporaryDirectory() as directory:
+            database = os.path.join(directory, 'auth.sqlite3')
+            first = UIM(FailedAT(), database)
+            with self.assertRaisesRegex(RuntimeError, 'transport lost'):
+                first.send(request_for(first_command))
+            first.shutdown()
+            at = FailedAT()
+            second = UIM(at, database, 'csim-quoted')
+            with self.assertRaisesRegex(RuntimeError, 'already attempted'):
+                second.send(request_for(second_command))
+            self.assertEqual(at.commands, [])
+            second.shutdown()
+
+            legacy_database = os.path.join(directory, 'legacy.sqlite3')
+            legacy = UIM(FailedAT(), legacy_database)
+            with legacy.auth_db:
+                legacy.auth_db.execute('INSERT INTO attempts VALUES (?)', (hashlib.sha256(first_command[1:]).digest(),))
+            with self.assertRaisesRegex(RuntimeError, 'already attempted'):
+                legacy.send(request_for(second_command))
+            legacy.shutdown()
+
     def test_apdu_command_formats_are_selected_without_retry(self):
         class FormatAT:
             def __init__(self):
