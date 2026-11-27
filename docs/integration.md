@@ -60,7 +60,7 @@ USSD 调查：Sigmo 使用 QMI Voice 同步发起请求、单独应答及取消�
 
 数据链路原型：当前 `wwan-go` 从 QMI 端口的父设备及其父级的 `net` 目录查找网卡。内核模块新增默认关闭的 `data_port=1` 实验选项，在 QMI 父设备旁创建原始 IP 网络接口，并通过 `/dev/zxic-ip-bridge` 与用户态逐包交换；未打开数据口时 carrier 关闭。主机端 `python3 -m zxic_qmi.l3_relay` 可通过连接的 UDP socket 转发指定 IPv6 地址的报文，协议参照旧项目的设备端 IMS 转发实验。内核模块已针对当前内核编译，用户态用本地 socketpair 验证双向报文和地址过滤；新模块尚未加载，也没有测试真实设备数据流、Sigmo 发现、接口配置、断线恢复、多 PDP 隔离或对端可用性。打开数据口只表示用户态进程已连接，并不证明 PDP 或 UDP 对端可用，生产接入前需将 carrier 与实际承载生命周期绑定。
 
-实验设备端程序 `device/ipv6_relay_arm.c` 接收 WAN 接口、设备 ECM IPv4、UDP 端口、主机 ECM IPv4 和 32 位十六进制 IMS IPv6 地址作为参数。主机先等待设备回显握手，再打开数据口，并定期检查心跳；心跳只能说明转发进程响应，不能证明 PDP 已建立。设备端以单调时钟检查心跳租期，超过约 15 秒没有有效握手时停止转发，收到新的握手后恢复。设备程序未部署或实机验证，新棒的 CPU 架构也尚未确认。
+实验设备端程序 `device/ipv6_relay_arm.c` 接收 WAN 接口、设备 ECM IPv4、UDP 端口、主机 ECM IPv4 和 32 位十六进制 IMS IPv6 地址作为参数。主机先等待设备回显握手，再打开数据口，并定期检查心跳；心跳只能说明转发进程响应，不能证明 PDP 已建立。设备端以单调时钟检查心跳租期，超过约 15 秒没有有效握手时停止转发，收到新的握手后恢复。
 
 设备端和租期测试可用 `clang --target=arm-linux-gnueabi -march=armv7-a -mfloat-abi=soft -mfpu=none -fno-vectorize -fno-slp-vectorize -fno-builtin -O2 -Wall -Wextra -Werror -nostdlib -static -fuse-ld=lld -Wl,-s` 分别编译 `device/ipv6_relay_arm.c` 和 `tests/relay_lease_arm.c`；租期测试已在 `qemu-arm-static` 下运行。握手内容没有认证，需将设备 ECM 链路限制为可信环境。
 
@@ -70,6 +70,8 @@ USSD 调查：Sigmo 使用 QMI Voice 同步发起请求、单独应答及取消�
 
 更换有效卡后实测：`0581` 返回已驻网 LTE，`CSQ` 为 `144,99,17`，`CESQ` 为 `99,99,255,255,24,44`；设备 NV 的 `lte_rsrp` 为 -97。当前 QMI LTE 信号结构要求 RSSI、RSRQ、RSRP、SNR 一起返回，而已知 AT 输出还不能确认 RSSI 和 SNR 的单位，因此信号查询暂返回无测量而非不支持，使 Sigmo 状态监听保持运行；实际信号显示仍未完成。该卡选择 USIM AID 时 P2=00 返回 `6A86`，P2=04 成功；桥仅在明确收到 `6A86` 时进行此兼容选择。读取透明文件长度为零时按文件属性读取剩余内容；通过 `qmicli` 已实机验证完整 ICCID 与 IMSI，Sigmo 日志也确认加载了卡资料。
 
-在此有效卡上，使用旧项目记录的 `ZPDPACT` 请求后，`CGACT` 显示默认 CID 1 和 IMS CID 2 均活动，设备 `wan2` 具有全局 IPv6 `/126` 地址；`CGCONTRDP=2` 报告链路本地地址以及两个 P-CSCF。新增 `ipv6_interface` 可在调用者已确认 CID 到设备接口映射时，按接口标识匹配 `/proc/net/if_inet6` 中唯一的可用全局地址及前缀；已用此次实机响应验证。当前 IMS 承载仍在设备上活动，但 Sigmo WDS 会话、主机数据转发与 IMS 注册尚未接入或验证。设备端转发程序已临时放在 `/tmp/zxic-ipv6-relay-arm`，尚未启动。
+在此有效卡上，使用旧项目记录的 `ZPDPACT` 请求后，`CGACT` 显示默认 CID 1 和 IMS CID 2 均活动，设备 `wan2` 具有全局 IPv6 `/126` 地址；`CGCONTRDP=2` 报告链路本地地址以及两个 P-CSCF。新增 `ipv6_interface` 可在调用者已确认 CID 到设备接口映射时，按接口标识匹配 `/proc/net/if_inet6` 中唯一的可用全局地址及前缀；已用此次实机响应验证。设备端转发程序已临时部署并启动，主机通过 ECM 收到握手回显。当前 IMS 承载仍在设备上活动，但 Sigmo WDS 会话、实际 IPv6 数据往返与 IMS 注册尚未接入或验证。
+
+`wwan-go` 的 QMI 数据连接仅在发现的端点类型为 embedded 时创建 rmnet 子接口并协商 QMAP；其他类型的端点使用选定的网络接口直接建立 WDS 会话。实验 raw-IP 网卡能否作为此类端点被正确发现，以及多个并发 PDP 如何映射到独立接口，仍需实测。QMAP 负责多路承载，与 IP 数据转发是不同层次：无论采用何种接口方式，IMS 都需要自己的地址、路由和真实数据通路。
 
 针对固件的命令格式差异，主进程可用 `--sim-command` 显式选择 `zsim`、`zsim-quoted`、`csim` 或 `csim-quoted`；默认仍是已验证的无引号 ZSIM。CSIM 路径只完成命令格式和响应的离线验证，逻辑通道、eUICC 与 STK 未在设备上验证；有的设备可能两种命令均不可用。桥不会在请求失败后自动重发或切换格式，设备能力检测和主机侧其他传输通路仍待研究。
