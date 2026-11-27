@@ -85,9 +85,10 @@ __attribute__((used, noreturn)) static void run(unsigned long *stack) {
     if (call(282, packet, (long)&link, sizeof(link), 0, 0, 0) < 0 ||
         call(282, udp, (long)&local, sizeof(local), 0, 0, 0) < 0) finish(3);
     fds[0] = (struct pollfd){udp, 1, 0}; fds[1] = (struct pollfd){packet, 1, 0};
+    last_contact = monotonic_seconds();
     for (;;) {
-        if (call(168, (long)fds, 2, ready ? 1000 : -1, 0, 0, 0) < 0) finish(4);
-        if (ready && lease_expired(monotonic_seconds(), last_contact)) ready = 0;
+        if (call(168, (long)fds, 2, 1000, 0, 0, 0) < 0) finish(4);
+        if (lease_expired(monotonic_seconds(), last_contact)) finish(0);
         if (fds[0].revents & 1) {
             size = sizeof(peer); long n = call(292, udp, (long)buf, sizeof(buf), 0, (long)&peer, (long)&size);
             if (n < 0) finish(5);

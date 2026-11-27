@@ -60,7 +60,9 @@ USSD 调查：Sigmo 使用 QMI Voice 同步发起请求、单独应答及取消�
 
 数据链路原型：当前 `wwan-go` 从 QMI 端口的父设备及其父级的 `net` 目录查找网卡。实验启动脚本加载内核模块时启用 `data_port=1`，在 QMI 父设备旁创建原始 IP 网络接口，并将 `/dev/zxic-ip-bridge` 交给启动者以便用户态逐包交换；未打开数据口时 carrier 关闭。实机重启后已创建 `zxic0`，它出现在 `wwan0qmi0/device/device/net`，即上述发现路径；尚未确认 Sigmo 的完整发现和连接行为。主机端 `python3 -m zxic_qmi.l3_relay` 可通过连接的 UDP socket 转发指定 IPv6 地址的报文，协议参照旧项目的设备端 IMS 转发实验。主机转发进程已连接设备并打开数据口，随后停止；用户态用本地 socketpair 验证双向报文和地址过滤。真实设备数据流、接口配置、断线恢复及多 PDP 隔离尚未验证。打开数据口只表示用户态进程已连接，并不证明 PDP 或 UDP 对端可用，生产接入前需将 carrier 与实际承载生命周期绑定。
 
-实验设备端程序 `device/ipv6_relay_arm.c` 接收 WAN 接口、设备 ECM IPv4、UDP 端口、主机 ECM IPv4 和 32 位十六进制 IMS IPv6 地址作为参数。主机先等待设备回显握手，再打开数据口，并定期检查心跳；心跳只能说明转发进程响应，不能证明 PDP 已建立。设备端以单调时钟检查心跳租期，超过约 15 秒没有有效握手时停止转发，收到新的握手后恢复。
+实验设备端程序 `device/ipv6_relay_arm.c` 接收 WAN 接口、设备 ECM IPv4、UDP 端口、主机 ECM IPv4 和 32 位十六进制 IMS IPv6 地址作为参数。主机先等待设备回显握手，再打开数据口，并定期检查心跳；心跳只能说明转发进程响应，不能证明 PDP 已建立。设备端以单调时钟检查心跳租期，启动后或上次有效握手后约 15 秒未收到握手即退出。
+
+`device/ipv6_relay_run.sh` 在启动转发时创建专用 IPv6 防火墙链，将指定 WAN 接口、目标 IMS 地址的输入包从棒内协议栈隔离；退出时删除该规则和链。这避免棒内协议栈与主机同时处理同一地址的入站数据包。已在当前棒上验证握手期间规则存在、心跳停止后进程退出且规则清除；转发 IPv6 业务数据及异常断电后的恢复尚未验证。启动阶段主机可能先于设备监听端口而收到 UDP 拒绝，握手会在原有超时时间内重试。
 
 设备端和租期测试可用 `clang --target=arm-linux-gnueabi -march=armv7-a -mfloat-abi=soft -mfpu=none -fno-vectorize -fno-slp-vectorize -fno-builtin -O2 -Wall -Wextra -Werror -nostdlib -static -fuse-ld=lld -Wl,-s` 分别编译 `device/ipv6_relay_arm.c` 和 `tests/relay_lease_arm.c`；租期测试已在 `qemu-arm-static` 下运行。握手内容没有认证，需将设备 ECM 链路限制为可信环境。
 

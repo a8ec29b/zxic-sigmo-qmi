@@ -38,12 +38,18 @@ def handshake(udp, address, timeout=5):
     while (remaining := deadline - time.monotonic()) > 0:
         now = time.monotonic()
         if now >= next_ping:
-            udp.send(token)
+            try:
+                udp.send(token)
+            except ConnectionRefusedError:
+                pass  # The device listener may still be starting.
             next_ping = now + 1
         if not select.select([udp], [], [], min(remaining, max(0, next_ping - now)))[0]:
             continue
-        if udp.recv(1500) == token:
-            return
+        try:
+            if udp.recv(1500) == token:
+                return
+        except ConnectionRefusedError:
+            pass
     raise TimeoutError('device IPv6 relay did not acknowledge')
 
 

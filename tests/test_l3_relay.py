@@ -7,6 +7,30 @@ from zxic_qmi.l3_relay import Heartbeat, forward_once, handshake
 
 
 class L3RelayTest(unittest.TestCase):
+    def test_handshake_retries_while_listener_starts(self):
+        address = ipaddress.IPv6Address('2001:db8::1')
+        host, device = socket.socketpair(type=socket.SOCK_DGRAM)
+        self.addCleanup(host.close)
+        self.addCleanup(device.close)
+
+        class StartingSocket:
+            def __init__(self):
+                self.first = True
+            def fileno(self):
+                return host.fileno()
+            def send(self, packet):
+                if self.first:
+                    self.first = False
+                    raise ConnectionRefusedError()
+                return host.send(packet)
+            def recv(self, size):
+                return host.recv(size)
+
+        responder = threading.Thread(target=lambda: device.send(device.recv(100)))
+        responder.start()
+        handshake(StartingSocket(), address, timeout=3)
+        responder.join()
+
     def test_handshake_requires_echo_from_device(self):
         address = ipaddress.IPv6Address('2001:db8::1')
         host, device = socket.socketpair(type=socket.SOCK_DGRAM)
