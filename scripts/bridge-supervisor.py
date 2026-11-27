@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run the experimental bridge under a locally controlled supervisor."""
 import json
+import argparse
 import os
 from pathlib import Path
 import signal
@@ -8,12 +9,12 @@ import socket
 import stat
 import struct
 import subprocess
-import sys
 
 
 class Supervisor:
-    def __init__(self, script, device, log):
+    def __init__(self, script, device, log, sim_command='zsim'):
         self.script, self.device, self.log = script, device, log
+        self.sim_command = sim_command
         self.child = None
 
     def status(self):
@@ -22,7 +23,7 @@ class Supervisor:
                 'exit_code': self.child.poll() if self.child is not None else None}
 
     def start(self):
-        self.child = subprocess.Popen([str(self.script), self.device], stdout=self.log,
+        self.child = subprocess.Popen([str(self.script), self.device, '--sim-command', self.sim_command], stdout=self.log,
                                       stderr=subprocess.STDOUT, start_new_session=True)
         return self.status()
 
@@ -37,8 +38,12 @@ class Supervisor:
 
 
 def main():
-    if os.geteuid() != 0 or 'PKEXEC_UID' not in os.environ or len(sys.argv) != 2:
-        raise SystemExit('用法: pkexec scripts/bridge-supervisor.py USB设备名')
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('device', help='USB 设备名')
+    parser.add_argument('--sim-command', choices=('zsim', 'zsim-quoted', 'csim', 'csim-quoted'), default='zsim')
+    args = parser.parse_args()
+    if os.geteuid() != 0 or 'PKEXEC_UID' not in os.environ:
+        raise SystemExit('请使用 pkexec 启动桥接管理器')
     uid = int(os.environ['PKEXEC_UID'])
     runtime = Path('/run/user') / str(uid)
     if not runtime.is_dir() or runtime.stat().st_uid != uid:
@@ -76,7 +81,7 @@ def main():
         os.chmod(endpoint, 0o600)
         server.listen(4)
         server.settimeout(1)
-        supervisor = Supervisor(script, sys.argv[1], log)
+        supervisor = Supervisor(script, args.device, log, args.sim_command)
         try:
             supervisor.start()
             print(f'桥接管理器运行中；日志: {logpath}；按 Ctrl+C 停止。', flush=True)

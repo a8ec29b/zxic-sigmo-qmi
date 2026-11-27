@@ -3,13 +3,21 @@
 # the translator is running; closing this script tears down the endpoint.
 set -eu
 
-if [ "$(id -u)" -ne 0 ] || [ -z "${PKEXEC_UID:-}" ] || [ "$#" -ne 1 ]; then
-    echo "用法: pkexec $0 USB设备名" >&2
+if [ "$(id -u)" -ne 0 ] || [ -z "${PKEXEC_UID:-}" ] || { [ "$#" -ne 1 ] && [ "$#" -ne 3 ]; }; then
+    echo "用法: pkexec $0 USB设备名 [--sim-command 格式]" >&2
     exit 2
 fi
 
 project=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 device=$1
+shift
+if [ "$#" -eq 2 ]; then
+    if [ "$1" != '--sim-command' ]; then
+        echo "不支持的参数: $1" >&2
+        exit 2
+    fi
+    case "$2" in zsim|zsim-quoted|csim|csim-quoted) ;; *) echo "不支持的 SIM 命令格式: $2" >&2; exit 2 ;; esac
+fi
 if [ ! -r "/sys/bus/usb/devices/$device/idVendor" ] ||
    [ "$(cat "/sys/bus/usb/devices/$device/idVendor")" != 19d2 ]; then
     echo "未找到指定的中兴 USB 设备: $device" >&2
@@ -31,7 +39,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 cd "$project"
-python3 -m zxic_qmi --device "$device" &
+python3 -m zxic_qmi --device "$device" "$@" &
 worker=$!
 port=
 attempt=0
