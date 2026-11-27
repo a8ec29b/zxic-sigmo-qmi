@@ -46,7 +46,7 @@ class Request:
         return struct.pack('<BHBBB', 1, len(body) + 5, 0x80, self.service, self.client) + body
 
 
-def translate(frame, uim, dms=None, control=None, nas=None, cat=None, wms=None, wds=None):
+def translate(frame, uim, dms=None, control=None, nas=None, cat=None, wms=None, wds=None, wda=None):
     request = Request.parse(frame)
     try:
         if request.service == 0 and control is not None:
@@ -63,6 +63,8 @@ def translate(frame, uim, dms=None, control=None, nas=None, cat=None, wms=None, 
             values = wms.request(request.client, request.message, request.tlvs)
         elif request.service == 0x01 and wds is not None:
             values = wds.request(request.message, request.tlvs)
+        elif request.service == 0x1A and wda is not None:
+            values = wda.request(request.message, request.tlvs)
         else:
             raise Unsupported()
         return request.response(values)

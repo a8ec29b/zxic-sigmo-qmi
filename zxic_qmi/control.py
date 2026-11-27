@@ -5,7 +5,7 @@ from .uim import Malformed, Unsupported, _one
 
 
 class Control:
-    def __init__(self, cat=None, wms=None, voice=None, wds=None):
+    def __init__(self, cat=None, wms=None, voice=None, wds=None, wda=None):
         self.clients = {2: set(), 3: set(), 11: set()}
         self.cat = cat
         self.wms = wms
@@ -18,6 +18,8 @@ class Control:
             self.clients[9] = set()
         if wds is not None:
             self.clients[1] = set()
+        if wda is not None:
+            self.clients[0x1A] = set()
 
     def request(self, message, tlvs):
         if message == 0x21:

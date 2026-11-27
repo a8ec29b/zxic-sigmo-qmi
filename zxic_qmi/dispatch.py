@@ -8,13 +8,14 @@ from .uim import Malformed, Unsupported
 
 
 class Dispatcher:
-    def __init__(self, uim, dms, control, nas, clock=time.monotonic, cat=None, wms=None, scan=None, voice=None, wds=None):
+    def __init__(self, uim, dms, control, nas, clock=time.monotonic, cat=None, wms=None, scan=None, voice=None, wds=None, wda=None):
         self.uim, self.dms, self.control, self.nas = uim, dms, control, nas
         self.cat = cat
         self.wms = wms
         self.scan = scan
         self.voice = voice
         self.wds = wds
+        self.wda = wda
         self.clock = clock
         self.queue = []
         self.pending = None
@@ -65,7 +66,7 @@ class Dispatcher:
                 except (OSError, RuntimeError):
                     replies.append(req.response(error=3))
                 continue
-            response = translate(frame, self.uim, self.dms, self.control, self.nas, self.cat, self.wms, self.wds)
+            response = translate(frame, self.uim, self.dms, self.control, self.nas, self.cat, self.wms, self.wds, self.wda)
             replies.append(response)
             if (self.scan is not None and self.scan.request is not None and
                     self.scan.request.client not in self.control.clients[3]):

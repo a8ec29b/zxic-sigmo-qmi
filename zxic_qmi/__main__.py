@@ -1,5 +1,6 @@
 import argparse
 import os
+from pathlib import Path
 import select
 import signal
 import time
@@ -14,6 +15,7 @@ from .uim import UIM
 from .usb_at import USBAT
 from .wms import WMS
 from .wds import WDS
+from .wda import WDA
 from .ussd import VoiceUSSD
 
 
@@ -39,9 +41,11 @@ def main():
         if voice:
             at.ussd_event = voice.notifications.put
         wds = WDS(at)
-        control = Control(cat, wms, voice, wds)
+        data_paths = list(Path(f'/sys/devices/zxic-qmi:1.{at.port}/net').glob('*/qmi/aggregation'))
+        wda = WDA(data_paths[0], at.port) if len(data_paths) == 1 else None
+        control = Control(cat, wms, voice, wds, wda)
         scan = NetworkScan(args.device)
-        dispatcher = Dispatcher(uim, dms, control, nas, cat=cat, wms=wms, scan=scan, voice=voice, wds=wds)
+        dispatcher = Dispatcher(uim, dms, control, nas, cat=cat, wms=wms, scan=scan, voice=voice, wds=wds, wda=wda)
         try:
             with open(args.bridge, 'r+b', buffering=0) as bridge:
                 while True:

@@ -35,6 +35,8 @@ static struct net_device *data_netdev;
 static struct sk_buff_head data_packets;
 static DECLARE_WAIT_QUEUE_HEAD(data_wait);
 static atomic_t data_opened = ATOMIC_INIT(0);
+static atomic_t data_aggregation = ATOMIC_INIT(0);
+static DEFINE_MUTEX(data_mode_lock);
 static struct net_device *mux_devices[255];
 
 struct mux_priv {
@@ -91,6 +93,41 @@ static ssize_t raw_ip_store(struct device *dev, struct device_attribute *attr,
 	if (kstrtobool(buf, &value) || !value)
 		return -EINVAL;
 	return len;
+}
+
+static ssize_t aggregation_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%d\n", atomic_read(&data_aggregation));
+}
+
+static ssize_t aggregation_store(struct device *dev, struct device_attribute *attr,
+				 const char *buf, size_t len)
+{
+	unsigned int value;
+	int id, err = len;
+
+	if (kstrtouint(buf, 0, &value) || (value != 0 && value != 5))
+		return -EINVAL;
+	if (!rtnl_trylock())
+		return restart_syscall();
+	mutex_lock(&data_mode_lock);
+	if (value == atomic_read(&data_aggregation))
+		goto out;
+	if (atomic_read(&data_opened)) {
+		err = -EBUSY;
+		goto out;
+	}
+	for (id = 1; id < 255; id++) {
+		if (mux_devices[id]) {
+			err = -EBUSY;
+			goto out;
+		}
+	}
+	atomic_set(&data_aggregation, value);
+out:
+	mutex_unlock(&data_mode_lock);
+	rtnl_unlock();
+	return err;
 }
 
 static ssize_t add_mux_show(struct device *dev, struct device_attribute *attr, char *buf)
@@ -187,11 +224,13 @@ static ssize_t del_mux_store(struct device *dev, struct device_attribute *attr,
 }
 
 static DEVICE_ATTR_RW(raw_ip);
+static DEVICE_ATTR_RW(aggregation);
 static DEVICE_ATTR_RW(add_mux);
 static DEVICE_ATTR_RW(del_mux);
 
 static struct attribute *qmi_attributes[] = {
 	&dev_attr_raw_ip.attr,
+	&dev_attr_aggregation.attr,
 	&dev_attr_add_mux.attr,
 	&dev_attr_del_mux.attr,
 	NULL,
@@ -216,7 +255,9 @@ static int data_net_stop(struct net_device *dev)
 
 static netdev_tx_t data_net_xmit(struct sk_buff *skb, struct net_device *dev)
 {
-	if (!atomic_read(&data_opened) || skb_queue_len(&data_packets) >= 256) {
+	if (!atomic_read(&data_opened) ||
+	    (dev != data_netdev) != (atomic_read(&data_aggregation) == 5) ||
+	    skb_queue_len(&data_packets) >= 256) {
 		dev->stats.tx_dropped++;
 		dev_kfree_skb_any(skb);
 		return NETDEV_TX_OK;
@@ -252,8 +293,11 @@ static int data_file_open(struct inode *inode, struct file *file)
 	struct net_device *upper;
 	struct list_head *iter;
 
-	if (atomic_cmpxchg(&data_opened, 0, 1))
+	mutex_lock(&data_mode_lock);
+	if (atomic_cmpxchg(&data_opened, 0, 1)) {
+		mutex_unlock(&data_mode_lock);
 		return -EBUSY;
+	}
 	if (netif_running(data_netdev))
 		netif_wake_queue(data_netdev);
 	netif_carrier_on(data_netdev);
@@ -261,6 +305,7 @@ static int data_file_open(struct inode *inode, struct file *file)
 	netdev_for_each_upper_dev_rcu(data_netdev, upper, iter)
 		netif_carrier_on(upper);
 	rcu_read_unlock();
+	mutex_unlock(&data_mode_lock);
 	return 0;
 }
 
@@ -269,6 +314,7 @@ static int data_file_release(struct inode *inode, struct file *file)
 	struct net_device *upper;
 	struct list_head *iter;
 
+	mutex_lock(&data_mode_lock);
 	netif_carrier_off(data_netdev);
 	rcu_read_lock();
 	netdev_for_each_upper_dev_rcu(data_netdev, upper, iter)
@@ -277,6 +323,7 @@ static int data_file_release(struct inode *inode, struct file *file)
 	netif_tx_disable(data_netdev);
 	skb_queue_purge(&data_packets);
 	atomic_set(&data_opened, 0);
+	mutex_unlock(&data_mode_lock);
 	return 0;
 }
 
@@ -328,6 +375,11 @@ static ssize_t data_file_write(struct file *file, const char __user *buf,
 	}
 	rcu_read_lock();
 	version = skb->data[0] >> 4;
+	if ((version != 4 && version != 6) != (atomic_read(&data_aggregation) == 5)) {
+		rcu_read_unlock();
+		kfree_skb(skb);
+		return -EINVAL;
+	}
 	if (version != 4 && version != 6) {
 		u8 id = skb->data[1], padding = skb->data[0] & 0x3f;
 		u16 length = get_unaligned_be16(skb->data + 2);
