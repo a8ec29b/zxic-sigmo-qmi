@@ -60,7 +60,9 @@ USSD 调查：Sigmo 使用 QMI Voice 同步发起请求、单独应答及取消�
 
 数据链路原型：当前 `wwan-go` 从 QMI 端口的父设备及其父级的 `net` 目录查找网卡。内核模块新增默认关闭的 `data_port=1` 实验选项，在 QMI 父设备旁创建原始 IP 网络接口，并通过 `/dev/zxic-ip-bridge` 与用户态逐包交换；未打开数据口时 carrier 关闭。主机端 `python3 -m zxic_qmi.l3_relay` 可通过连接的 UDP socket 转发指定 IPv6 地址的报文，协议参照旧项目的设备端 IMS 转发实验。内核模块已针对当前内核编译，用户态用本地 socketpair 验证双向报文和地址过滤；新模块尚未加载，也没有测试真实设备数据流、Sigmo 发现、接口配置、断线恢复、多 PDP 隔离或对端可用性。打开数据口只表示用户态进程已连接，并不证明 PDP 或 UDP 对端可用，生产接入前需将 carrier 与实际承载生命周期绑定。
 
-实验设备端程序 `device/ipv6_relay_arm.c` 接收 WAN 接口、设备 ECM IPv4、UDP 端口、主机 ECM IPv4 和 32 位十六进制 IMS IPv6 地址作为参数。主机先等待设备回显握手，再打开数据口，并定期检查心跳；心跳只能说明转发进程响应，不能证明 PDP 已建立。设备端尚无对端租期，停止主机后仍可能向旧端口发包；设备程序未部署或实机验证，新棒的 CPU 架构也尚未确认。
+实验设备端程序 `device/ipv6_relay_arm.c` 接收 WAN 接口、设备 ECM IPv4、UDP 端口、主机 ECM IPv4 和 32 位十六进制 IMS IPv6 地址作为参数。主机先等待设备回显握手，再打开数据口，并定期检查心跳；心跳只能说明转发进程响应，不能证明 PDP 已建立。设备端以单调时钟检查心跳租期，超过约 15 秒没有有效握手时停止转发，收到新的握手后恢复。设备程序未部署或实机验证，新棒的 CPU 架构也尚未确认。
+
+设备端和租期测试可用 `clang --target=arm-linux-gnueabi -march=armv7-a -mfloat-abi=soft -mfpu=none -fno-vectorize -fno-slp-vectorize -fno-builtin -O2 -Wall -Wextra -Werror -nostdlib -static -fuse-ld=lld -Wl,-s` 分别编译 `device/ipv6_relay_arm.c` 和 `tests/relay_lease_arm.c`；租期测试已在 `qemu-arm-static` 下运行。握手内容没有认证，需将设备 ECM 链路限制为可信环境。
 
 参考 `zxic-chnct-ims` 的 `e5bda8e`：其设备内 AT 通过厂商库 `send_app_req` 和私有消息队列，另一通路是登录后的 Web AT；它组合两种通路与 ZSIM、CSIM 的带引号和不带引号形式，并在鉴权结果不明时等待新挑战再切换。当前桥默认使用经 USB 的 ZSIM 管理逻辑通道，不直接照搬 CCHO。鉴权 APDU 的摘要在发送前写入 `state/auth.sqlite3`，桥接重启后仍拒绝重复请求；记录不按卡区分，也没有自动清理，可能拒绝跨卡的相同请求。数据库不可写时不会发送鉴权请求；该路径尚未联网实测。
 

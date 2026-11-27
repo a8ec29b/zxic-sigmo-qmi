@@ -1,8 +1,10 @@
 /* IPv6 packet relay for the ZXIC device's ARM Linux userspace. */
+#include "relay_lease.h"
 struct sockaddr_in { unsigned short family; unsigned char port[2], ip[4], zero[8]; };
 struct sockaddr_ll { unsigned short family, protocol; int ifindex; unsigned short hatype; unsigned char pkttype, halen, addr[8]; };
 struct ifreq { char name[16]; int index; char rest[20]; };
 struct pollfd { int fd; short events, revents; };
+struct timespec { long seconds, nanoseconds; };
 
 void *memset(void *dst, int value, unsigned int n) {
     unsigned char *p = dst; while (n--) *p++ = (unsigned char)value; return dst;
@@ -13,7 +15,12 @@ static long call(long nr, long a, long b, long c, long d, long e, long f) {
     __asm__ volatile("svc 0" : "+r"(r0) : "r"(r1), "r"(r2), "r"(r3), "r"(r4), "r"(r5), "r"(r7) : "memory");
     return r0;
 }
-static void finish(int code) { call(1, code, 0, 0, 0, 0, 0); __builtin_unreachable(); }
+__attribute__((noreturn)) static void finish(int code) { call(1, code, 0, 0, 0, 0, 0); __builtin_unreachable(); }
+static unsigned long monotonic_seconds(void) {
+    struct timespec now;
+    if (call(263, 1, (long)&now, 0, 0, 0, 0) < 0) finish(8);
+    return (unsigned long)now.seconds;
+}
 static int equal(const unsigned char *a, const unsigned char *b, int len) {
     for (int i = 0; i < len; i++) if (a[i] != b[i]) return 0;
     return 1;
@@ -61,7 +68,7 @@ __attribute__((used, noreturn)) static void run(unsigned long *stack) {
     struct sockaddr_in local = {2, {0}, {0}, {0}}, peer, last_peer;
     struct sockaddr_ll link = {17, 0xdd86, 0, 0, 0, 0, {0}}, incoming;
     struct pollfd fds[2]; unsigned char buf[1500], ims_ip[16], peer_ip[4]; unsigned int size;
-    int ready = 0, port;
+    int ready = 0, port; unsigned long last_contact = 0;
     if (*stack != 6) finish(10);
     for (int i = 0; argv[1][i]; i++) {
         if (i >= 15) finish(10);
@@ -79,13 +86,14 @@ __attribute__((used, noreturn)) static void run(unsigned long *stack) {
         call(282, udp, (long)&local, sizeof(local), 0, 0, 0) < 0) finish(3);
     fds[0] = (struct pollfd){udp, 1, 0}; fds[1] = (struct pollfd){packet, 1, 0};
     for (;;) {
-        if (call(168, (long)fds, 2, -1, 0, 0, 0) < 0) finish(4);
+        if (call(168, (long)fds, 2, ready ? 1000 : -1, 0, 0, 0) < 0) finish(4);
+        if (ready && lease_expired(monotonic_seconds(), last_contact)) ready = 0;
         if (fds[0].revents & 1) {
             size = sizeof(peer); long n = call(292, udp, (long)buf, sizeof(buf), 0, (long)&peer, (long)&size);
             if (n < 0) finish(5);
             if (!equal(peer.ip, peer_ip, 4)) continue;
             if (n == 21 && equal(buf, (const unsigned char *)"ZXIC1", 5) && equal(buf + 5, ims_ip, 16)) {
-                last_peer = peer; ready = 1;
+                last_peer = peer; last_contact = monotonic_seconds(); ready = 1;
                 if (call(290, udp, (long)buf, n, 0, (long)&peer, sizeof(peer)) != n) finish(5);
                 continue;
             }
