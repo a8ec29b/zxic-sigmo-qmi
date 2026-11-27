@@ -1,6 +1,7 @@
 """QMI UIM logical-channel operations backed by the modem's AT interface."""
 import hashlib
 import re
+import sqlite3
 import struct
 import threading
 from contextlib import contextmanager
@@ -42,17 +43,21 @@ def _ber_items(data):
 
 
 class UIM:
-    def __init__(self, at):
+    def __init__(self, at, auth_database=':memory:'):
         self.at = at
         self.lock = threading.Lock()
         self.channels = set()
         self.euicc_channels = set()
-        self.auth_attempts = set()
+        self.auth_db = sqlite3.connect(auth_database)
+        self.auth_db.execute('CREATE TABLE IF NOT EXISTS attempts (digest BLOB PRIMARY KEY)')
 
     def shutdown(self):
-        with self.lock:
-            for channel in list(self.channels):
-                self.close({0x11: bytes([channel])})
+        try:
+            with self.lock:
+                for channel in list(self.channels):
+                    self.close({0x11: bytes([channel])})
+        finally:
+            self.auth_db.close()
 
     def request(self, message, tlvs):
         with self.lock:
@@ -345,9 +350,13 @@ class UIM:
             command += b'\x00'
         if command[1] == 0x88:
             challenge = hashlib.sha256(command[1:]).digest()
-            if challenge in self.auth_attempts:
-                raise RuntimeError('authentication challenge already attempted')
-            self.auth_attempts.add(challenge)
+            try:
+                with self.auth_db:
+                    self.auth_db.execute('INSERT INTO attempts VALUES (?)', (challenge,))
+            except sqlite3.IntegrityError:
+                raise RuntimeError('authentication challenge already attempted') from None
+            except sqlite3.Error as error:
+                raise RuntimeError('unable to record authentication attempt') from error
         data = command.hex().upper()
         result = self.at.at(f'AT+ZSIM={len(data)},{data},0')
         match = re.search(r'\+ZSIM:\s*(\d+),"?([0-9a-fA-F]+)"?(?:,(\d+))?', result)

@@ -1,5 +1,7 @@
 import struct
 import unittest
+import tempfile
+import os
 from contextlib import redirect_stdout
 from io import StringIO
 
@@ -306,6 +308,28 @@ if __name__ == '__main__':
     unittest.main()
 
 class AuthenticateTest(unittest.TestCase):
+    def test_failed_transport_is_not_replayed_after_restart(self):
+        class FailedAT(FakeAT):
+            def at(self, command):
+                self.commands.append(command)
+                raise RuntimeError('transport lost')
+
+        command = b'\x00\x88\x00\x81\x22\x10' + bytes(range(16)) + b'\x10' + bytes(range(16)) + b'\x00'
+        tlvs = {0x10: b'\x00', 0x02: len(command).to_bytes(2, 'little') + command}
+        with tempfile.TemporaryDirectory() as directory:
+            database = os.path.join(directory, 'auth.sqlite3')
+            first_at = FailedAT()
+            first = UIM(first_at, database)
+            with self.assertRaisesRegex(RuntimeError, 'transport lost'):
+                first.send(tlvs)
+            first.shutdown()
+            second_at = FailedAT()
+            second = UIM(second_at, database)
+            with self.assertRaisesRegex(RuntimeError, 'already attempted'):
+                second.send(tlvs)
+            self.assertEqual(second_at.commands, [])
+            second.shutdown()
+
     def test_authentication_get_response_and_status(self):
         class AuthAT(FakeAT):
             def at(self, command):
