@@ -8,3 +8,4 @@ kernel/.*.cmd
 kernel/Module.symvers
 kernel/modules.order
 state/
+.experimental-ims-relay.json

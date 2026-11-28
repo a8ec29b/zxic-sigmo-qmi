@@ -1,4 +1,5 @@
 import struct
+import ipaddress
 import tempfile
 import unittest
 from pathlib import Path
@@ -8,6 +9,8 @@ from zxic_qmi.control import Control
 from zxic_qmi.qmux import translate
 from zxic_qmi.wds import WDS
 from zxic_qmi.wda import WDA
+from zxic_qmi.pdp import runtime_contexts
+from zxic_qmi.uim import Malformed, Unsupported
 
 
 def request(message, tlvs=()):
@@ -25,6 +28,52 @@ class AT:
 
 
 class WDSTest(unittest.TestCase):
+    def test_ims_session_requires_live_relay_and_releases_it(self):
+        class ActiveAT(AT):
+            def at(self, command):
+                if command == 'AT+CGACT?':
+                    return '+CGACT: 2,1\r\nOK'
+                return super().at(command)
+
+        context, = runtime_contexts('+CGCONTRDP: 2,6,"ims","fe80::1",,,,"2001:db8::2"')
+        class Relay:
+            running = False
+            closed = False
+            def start(self, mux):
+                self.mux = mux
+                self.running = True
+                return context, ipaddress.IPv6Interface('2001:db8::1/64')
+            def close(self):
+                self.closed = True
+                self.running = False
+
+        relay = Relay()
+        wds = WDS(ActiveAT(), relay_factory=lambda: relay)
+        wds.bindings[1] = 2
+        wds.families[1] = 6
+        started = dict(wds.request(1, 0x20, {0x14: b'ims', 0x19: b'\x06', 0x31: b'\x02'}))
+        self.assertEqual(relay.mux, 2)
+        self.assertEqual(started[1], struct.pack('<I', 1))
+        values = dict(wds.request(1, 0x2D, {}))
+        self.assertEqual(values[0x25], ipaddress.IPv6Address('2001:db8::1').packed + b'\x40')
+        self.assertEqual(values[0x26], ipaddress.IPv6Address('fe80::1').packed + b'\x80')
+        self.assertEqual(values[0x2B], b'\x06')
+        self.assertEqual(dict(wds.request(1, 0x22, {}))[1], b'\x02')
+        with self.assertRaises(Malformed):
+            wds.request(1, 0x21, {1: struct.pack('<I', 2)})
+        wds.request(1, 0x21, {1: started[1]})
+        self.assertTrue(relay.closed)
+        self.assertEqual(dict(wds.request(1, 0x22, {}))[1], b'\x01')
+
+    def test_ims_rejects_ipv4_and_missing_transport(self):
+        wds = WDS(AT())
+        wds.bindings[1] = 2
+        with self.assertRaises(Unsupported):
+            wds.request(1, 0x20, {0x14: b'ims', 0x19: b'\x06'})
+        wds.relay_factory = lambda: self.fail('must not start relay')
+        with self.assertRaises(Unsupported):
+            wds.request(1, 0x20, {0x14: b'ims', 0x19: b'\x04'})
+
     def test_profile_discovery_and_settings_match_current_pdp_definitions(self):
         wds = WDS(AT())
         listing = decode_response(translate(request(0x2A, [(0x10, b'\0')]), None, wds=wds))[2]

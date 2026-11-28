@@ -44,6 +44,9 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 cd "$project"
+if [ -f .experimental-ims-relay.json ]; then
+    set -- "$@" --experimental-ims-relay .experimental-ims-relay.json
+fi
 python3 -m zxic_qmi --device "$device" "$@" &
 worker=$!
 port=

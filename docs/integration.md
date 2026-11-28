@@ -80,7 +80,7 @@ USSD 调查：Sigmo 使用 QMI Voice 同步发起请求、单独应答及取消�
 
 WDS 现在记录各客户端的 mux 绑定和 IP 协议族，允许 IPv4、IPv6 客户端绑定同一个 mux，释放客户端时清除记录。绑定会核对 QMAP 模式、端点和现有 mux；WDS 启停网络、会话与转发的关联仍未实现，Sigmo 的实际连接尚未验证。
 
-桥接管理器可选用 `--sigmo /绝对路径/到/sigmo` 接管测试用 Sigmo：`bridge-control.py sigmo-start`、`sigmo-stop`、`sigmo-restart` 和 `sigmo-status` 管理该进程。它以启动管理器的用户身份运行，能力边界只保留 `CAP_NET_ADMIN`，使用原用户 HOME 和数据库，监听本机 9527；日志写入用户运行时目录的 `zxic-sigmo.log`。原 Sigmo 进程需要先停止才能使用同一监听端口；管理器退出时会停止它启动的 Sigmo。
+桥接管理器可选用 `--sigmo /绝对路径/到/sigmo` 接管测试用 Sigmo：`bridge-control.py sigmo-start`、`sigmo-stop`、`sigmo-restart` 和 `sigmo-status` 管理该进程。它以启动管理器的用户身份运行，能力边界保留 `CAP_NET_ADMIN` 和 `CAP_NET_RAW`，分别用于网卡配置和 IMS ESP 套接字；使用原用户 HOME 和数据库，监听本机 9527；日志写入用户运行时目录的 `zxic-sigmo.log`。原 Sigmo 进程需要先停止才能使用同一监听端口；管理器退出时会停止它启动的 Sigmo。
 
 当前测试棒的 `ZEMSCIQ=1` 报告中，小区 ID、跟踪区和 PCI 与 `CEREG` 和厂商状态一致，第八项为 39148，落在同时报告的 LTE 40 频段范围内；据此实验性地将该项作为服务小区 EARFCN 提供给 QMI NAS，且只在小区 ID、跟踪区和注册状态吻合时提供。其他固件与频段仍需验证字段语义。Sigmo 已从此前的“缺少 EARFCN”继续进入 IMS 客户端初始化，目前因为 WDS Start Network 未实现而停止。
 
@@ -89,3 +89,7 @@ WDA Get/Set Data Format 对应内核数据接口的实际模式，支持 raw-IP 
 WDS 配置查询将 `CGDCONT?` 中的 CID 和当前 APN、PDP 类型映射为只读 3GPP 配置项，未实现创建、修改、删除，也不把它们视为厂商 APN 数据库的持久配置。`qmicli` 已通过真实桥读到 `web` 和 `ims`；Sigmo 随后的 VoLTE 设置请求越过 IMS 配置查询，停在缺失的 QMAP mux 接口。上下文可能随设备状态变化，之后必须将读取到的 CID 与会话建立及释放行为一致地关联。
 
 针对固件的命令格式差异，主进程可用 `--sim-command` 显式选择 `zsim`、`zsim-quoted`、`csim` 或 `csim-quoted`；默认仍是已验证的无引号 ZSIM。CSIM 路径只完成命令格式和响应的离线验证，逻辑通道、eUICC 与 STK 未在设备上验证；有的设备可能两种命令均不可用。桥不会在请求失败后自动重发或切换格式，设备能力检测和主机侧其他传输通路仍待研究。
+
+实验性 IMS 转发现已连接 WDS 会话：启用本地 `.experimental-ims-relay.json` 后，仅在发现唯一活动的 IPv6 IMS PDP、成功启动设备端转发并完成握手时返回会话句柄；停止会话只停止转发，不改变棒内原有 PDP。虚拟 QMAP 链路报告 `fe80::1` 为本地虚拟对端，并非运营商网关。当前需要在设备 `/tmp` 中预先部署 `zxic-ipv6-relay-arm` 和 `zxic-ipv6-relay-run.sh`，设备重启后须重新部署；链路配置仍是手工指定，尚不支持 IPv4、多个 PDP 或自动恢复。握手没有身份认证，仅适合可信的测试链路。
+
+使用中国移动有效卡实测，Sigmo 经虚拟 QMAP 网卡、主机与设备 IPv6 转发完成 IMS AKA 鉴权，收到受 ESP 保护的 REGISTER 200 OK，并显示 IMS registered。此结果验证该卡、设备和会话下的 IMS 注册与双向 ESP，不代表电话、短信、其他运营商或持久运行已经通过。设备原有 IMS 进程当时仍在，尚未迁移或移除。用户随后更换为 eSTK.me 和 One NZ 卡，需要单独验证。

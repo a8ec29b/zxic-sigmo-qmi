@@ -11,6 +11,29 @@ class NAS:
         self.at = at
 
     def request(self, message, tlvs):
+        if message == 0x4D:
+            registration = self.at.at('AT+CEREG?')
+            match = re.search(r'(?m)^\s*\+CEREG:\s*(\d+\s*,\s*\d+(?:\s*,[^\r\n]*)?)\s*$', registration)
+            if not match:
+                raise RuntimeError('missing EPS registration response')
+            fields = next(csv.reader([match.group(1)], skipinitialspace=True))
+            if len(fields) < 5 or fields[1].strip() not in ('1', '5') or fields[4].strip() != '7':
+                return []
+            attached = self.at.at('AT+CGATT?')
+            match = re.search(r'\+CGATT:\s*([01])', attached)
+            if not match:
+                raise RuntimeError('missing packet attachment response')
+            info = bytearray(29)
+            if match.group(1) == '1':
+                info[0:2] = b'\x01\x02'
+            info[4:6] = bytes((1, int(fields[1].strip() == '5')))
+            if fields[3]:
+                info[11] = 1
+                struct.pack_into('<I', info, 12, int(fields[3], 16))
+            if fields[2]:
+                info[26] = 1
+                struct.pack_into('<H', info, 27, int(fields[2], 16))
+            return [(0x19, bytes(info))]
         if message == 0x43:
             registration = self.at.at('AT+CEREG?')
             match = re.search(r'(?m)^\s*\+CEREG:\s*(\d+\s*,\s*\d+(?:\s*,[^\r\n]*)?)\s*$', registration)

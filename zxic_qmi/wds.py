@@ -1,20 +1,96 @@
 """Expose current AT PDP definitions as read-only QMI WDS profiles."""
-from .pdp import context_definitions
+import struct
+import subprocess
+import logging
+import ipaddress
+
+from .pdp import active_context_ids, context_definitions, qmi_runtime_tlvs
 from .uim import Malformed, Unsupported
 
 
 class WDS:
-    def __init__(self, at, wda=None):
+    def __init__(self, at, wda=None, relay_factory=None):
         self.at = at
         self.wda = wda
         self.bindings = {}
         self.families = {}
+        self.relay_factory = relay_factory
+        self.sessions = {}
+        self.next_handle = 1
 
     def release(self, client):
+        session = self.sessions.pop(client, None)
+        if session:
+            session[1].close()
         self.bindings.pop(client, None)
         self.families.pop(client, None)
 
+    def shutdown(self):
+        for client in list(self.sessions):
+            self.release(client)
+
+    def live_session(self, client):
+        session = self.sessions.get(client)
+        if session is None or not session[1].running:
+            raise RuntimeError('IMS data session is not running')
+        return session
+
     def request(self, client, message, tlvs):
+        if message == 0x20:
+            logging.info('WDS start client=%d mux=%s family=%s tags=%s', client,
+                         self.bindings.get(client), self.families.get(client), sorted(tlvs))
+            if self.relay_factory is None or client not in self.bindings or self.sessions:
+                raise Unsupported()
+            if set(tlvs) - {0x14, 0x19, 0x30, 0x31, 0x35}:
+                raise Unsupported()
+            if tlvs.get(0x19, b'\x06') != b'\x06' or self.families.get(client, 6) != 6:
+                raise Unsupported()
+            if tlvs.get(0x30, b'\x01') != b'\x01' or tlvs.get(0x35, b'\x01') != b'\x01':
+                raise Unsupported()
+            definitions = context_definitions(self.at.at('AT+CGDCONT?'))
+            profile = tlvs.get(0x31)
+            if profile is not None and len(profile) != 1:
+                raise Malformed()
+            requested = tlvs.get(0x14, b'').decode('ascii')
+            if profile is not None:
+                definition = next((d for d in definitions if d.cid == profile[0]), None)
+                if definition is None or (requested and requested.casefold() != definition.apn.casefold()):
+                    raise Unsupported()
+                requested = definition.apn
+            if requested.casefold() != 'ims':
+                raise Unsupported()
+            relay = self.relay_factory()
+            try:
+                context, address = relay.start(self.bindings[client])
+            except (OSError, subprocess.SubprocessError, TimeoutError) as error:
+                raise RuntimeError('cannot start IMS relay') from error
+            if profile is not None and profile[0] != context.cid:
+                relay.close()
+                raise Unsupported()
+            handle = self.next_handle
+            self.next_handle = self.next_handle % 0xffffffff + 1
+            self.sessions[client] = (handle, relay, context, address)
+            return [(1, struct.pack('<I', handle))]
+        if message == 0x21:
+            handle = tlvs[1]
+            if len(handle) != 4:
+                raise Malformed()
+            session = self.sessions.get(client)
+            if session is None or struct.unpack('<I', handle)[0] != session[0]:
+                raise Malformed()
+            self.sessions.pop(client)
+            session[1].close()
+            return []
+        if message == 0x22:
+            session = self.sessions.get(client)
+            return [(1, b'\x02' if session and session[1].running else b'\x01')]
+        if message == 0x2D:
+            _handle, relay, context, address = self.live_session(client)
+            if context.cid not in active_context_ids(self.at.at('AT+CGACT?')):
+                raise RuntimeError('IMS PDP is no longer active')
+            peer = ipaddress.IPv6Address('fe80::1')
+            return qmi_runtime_tlvs(context, 6, address) + [
+                (0x26, peer.packed + b'\x80'), (0x29, struct.pack('<I', 1400)), (0x2B, b'\x06')]
         if message == 0xA2:
             if self.wda is None or set(tlvs) - {0x10, 0x11}:
                 raise Unsupported()

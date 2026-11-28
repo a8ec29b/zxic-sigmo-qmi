@@ -1,4 +1,5 @@
 import argparse
+import json
 import os
 from pathlib import Path
 import select
@@ -17,6 +18,7 @@ from .wms import WMS
 from .wds import WDS
 from .wda import WDA
 from .ussd import VoiceUSSD
+from .ims_relay import IMSRelay
 
 
 def main():
@@ -28,6 +30,7 @@ def main():
     parser.add_argument('--sim-command', choices=('zsim', 'zsim-quoted', 'csim', 'csim-quoted'), default='zsim',
                         help='SIM APDU command and quoting format; CSIM modes are experimental')
     parser.add_argument('--experimental-ussd', action='store_true', help='enable unverified QMI Voice USSD translation')
+    parser.add_argument('--experimental-ims-relay', type=Path, help='JSON configuration for the ADB IMS relay')
     args = parser.parse_args()
     signal.signal(signal.SIGTERM, lambda *_: raise_exit())
     with USBAT(args.device) as at:
@@ -42,7 +45,12 @@ def main():
             at.ussd_event = voice.notifications.put
         data_paths = list(Path(f'/sys/devices/zxic-qmi:1.{at.port}/net').glob('*/qmi/aggregation'))
         wda = WDA(data_paths[0], at.port) if len(data_paths) == 1 else None
-        wds = WDS(at, wda)
+        relay_factory = None
+        if args.experimental_ims_relay:
+            config = json.loads(args.experimental_ims_relay.read_text())
+            serial = (at.path / 'serial').read_text().strip()
+            relay_factory = lambda: IMSRelay(at, serial, config['host'], config['peer'], config['port'])
+        wds = WDS(at, wda, relay_factory)
         control = Control(cat, wms, voice, wds, wda)
         scan = NetworkScan(args.device)
         dispatcher = Dispatcher(uim, dms, control, nas, cat=cat, wms=wms, scan=scan, voice=voice, wds=wds, wda=wda)
@@ -69,9 +77,12 @@ def main():
                 scan.cancel()
             finally:
                 try:
-                    wms.shutdown()
+                    wds.shutdown()
                 finally:
-                    uim.shutdown()
+                    try:
+                        wms.shutdown()
+                    finally:
+                        uim.shutdown()
 
 
 def raise_exit():

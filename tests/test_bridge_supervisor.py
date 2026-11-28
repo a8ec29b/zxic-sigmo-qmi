@@ -11,7 +11,7 @@ spec.loader.exec_module(module)
 
 
 class SupervisorTest(unittest.TestCase):
-    def test_sigmo_runs_as_user_with_only_network_admin_capability(self):
+    def test_sigmo_runs_as_user_with_network_and_raw_socket_capabilities(self):
         user = Mock(pw_uid=1000, pw_gid=1001, pw_name='tester', pw_dir='/home/tester')
         child = Mock(pid=43)
         child.poll.return_value = None
@@ -23,8 +23,8 @@ class SupervisorTest(unittest.TestCase):
             self.assertEqual(popen.call_count, 1)
             command = popen.call_args.args[0]
             self.assertEqual(command[:7], ['setpriv', '--reuid', '1000', '--regid', '1001',
-                                           '--init-groups', '--bounding-set=-all,+net_admin'])
-            self.assertIn('--ambient-caps=+net_admin', command)
+                                           '--init-groups', '--bounding-set=-all,+net_admin,+net_raw'])
+            self.assertIn('--ambient-caps=+net_admin,+net_raw', command)
             self.assertIn('--no-new-privs', command)
             self.assertEqual(popen.call_args.kwargs['env']['HOME'], '/home/tester')
             sigmo.stop()

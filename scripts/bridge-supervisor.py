@@ -57,8 +57,8 @@ class SigmoSupervisor:
         environment = {'HOME': user.pw_dir, 'USER': user.pw_name, 'LOGNAME': user.pw_name,
                        'PATH': '/usr/local/bin:/usr/bin:/bin', 'XDG_RUNTIME_DIR': f'/run/user/{user.pw_uid}'}
         command = ['setpriv', '--reuid', str(user.pw_uid), '--regid', str(user.pw_gid), '--init-groups',
-                   '--bounding-set=-all,+net_admin', '--inh-caps=-all,+net_admin',
-                   '--ambient-caps=+net_admin', '--no-new-privs', str(self.executable),
+                   '--bounding-set=-all,+net_admin,+net_raw', '--inh-caps=-all,+net_admin,+net_raw',
+                   '--ambient-caps=+net_admin,+net_raw', '--no-new-privs', str(self.executable),
                    '-listen-address', '127.0.0.1:9527', '-debug']
         self.child = subprocess.Popen(command, stdout=self.log, stderr=subprocess.STDOUT,
                                       env=environment, cwd=Path(__file__).resolve().parent.parent,

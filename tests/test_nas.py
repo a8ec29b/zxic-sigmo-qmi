@@ -20,6 +20,16 @@ class FakeAT:
 
 
 class NASTest(unittest.TestCase):
+    def test_system_info_reports_known_lte_data_without_inventing_vops(self):
+        at = FakeAT('+CEREG: 2,1,"59AC","04309168",7,0\r\nOK', '+CGATT: 1\r\nOK')
+        values = dict(NAS(at).request(0x4D, {}))
+        info = values[0x19]
+        self.assertEqual(info[0:2], b'\x01\x02')
+        self.assertEqual(info[4:6], b'\x01\x00')
+        self.assertEqual(struct.unpack_from('<I', info, 12)[0], 0x04309168)
+        self.assertEqual(struct.unpack_from('<H', info, 27)[0], 0x59ac)
+        self.assertNotIn(0x29, values)
+
     def test_serving_cell_earfcn_matches_registration(self):
         at = FakeAT('+CEREG: 2,1,"59AC","04309168",7,0\r\nOK', '')
         at.responses['AT+ZEMSCIQ=1'] = '+ZEMSCIQ: 1,16,70291816,255,22956,"46000",259,39148,40,44,25,255,5,0,0\r\nOK'

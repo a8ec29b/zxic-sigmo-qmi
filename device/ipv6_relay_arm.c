@@ -98,6 +98,8 @@ __attribute__((used, noreturn)) static void run(unsigned long *stack) {
                 if (call(290, udp, (long)buf, n, 0, (long)&peer, sizeof(peer)) != n) finish(5);
                 continue;
             }
+            if (ready && n == 21 && equal(buf, (const unsigned char *)"ZXIC0", 5) &&
+                equal(buf + 5, ims_ip, 16) && equal(peer.port, last_peer.port, 2)) finish(0);
             if (!ready || !equal(peer.port, last_peer.port, 2) || !valid_packet(buf, n) ||
                 !equal(buf + 8, ims_ip, 16)) continue;
             if (call(290, packet, (long)buf, n, 0, (long)&link, sizeof(link)) != n) finish(6);
