@@ -53,6 +53,7 @@ class UIM:
         self.euicc_channels = set()
         self.event_clients = {}
         self.event_snapshot = None
+        self.event_iccid = b''
         self.next_event_poll = 0
         self.on_card_change = None
         self.auth_db = sqlite3.connect(auth_database)
@@ -71,12 +72,14 @@ class UIM:
             self.event_clients.pop(client, None)
         if not self.event_clients:
             self.event_snapshot = None
+            self.event_iccid = b''
         return []
 
     def release(self, client):
         self.event_clients.pop(client, None)
         if not self.event_clients:
             self.event_snapshot = None
+            self.event_iccid = b''
 
     def poll_events(self, now=None):
         now = time.monotonic() if now is None else now
@@ -95,6 +98,8 @@ class UIM:
                 old = self.event_snapshot
                 if old is None or old == snapshot:
                     self.event_snapshot = snapshot
+                    if iccid:
+                        self.event_iccid = iccid
                     return []
                 mask = 0
                 for value in self.event_clients.values():
@@ -102,10 +107,13 @@ class UIM:
                 card = self.card_status() if mask & 1 else []
                 slot_changed = (old[0] is None) != (state is None)
                 slot = self.slot_status() if mask & 0x10 and slot_changed else []
-                card_changed = state is None or (old[1] and iccid and old[1] != iccid)
+                card_changed = state is None or (self.event_iccid and iccid and self.event_iccid != iccid)
                 if state is None:
                     self.channels.clear()
                     self.euicc_channels.clear()
+                    self.event_iccid = b''
+                elif iccid:
+                    self.event_iccid = iccid
                 if card_changed and self.on_card_change:
                     self.on_card_change()
                 self.event_snapshot = snapshot

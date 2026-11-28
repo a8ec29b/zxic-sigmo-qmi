@@ -74,6 +74,24 @@ class UIMEventsTest(unittest.TestCase):
         finally:
             uim.shutdown()
 
+    def test_profile_change_after_pin_lock_clears_cached_stk(self):
+        uim = TestUIM()
+        cat = CAT(uim)
+        try:
+            uim.on_card_change = cat.card_changed
+            uim.register_events(7, {1: struct.pack('<I', 1)})
+            uim.poll_events(0)
+            cat.cached_menu = b'old menu'
+            uim.state = 2
+            uim.poll_events(10)
+            self.assertEqual(cat.cached_menu, b'old menu')
+            uim.iccid = b'9876543210'
+            uim.state = 7
+            uim.poll_events(20)
+            self.assertIsNone(cat.cached_menu)
+        finally:
+            uim.shutdown()
+
 
 if __name__ == '__main__':
     unittest.main()
