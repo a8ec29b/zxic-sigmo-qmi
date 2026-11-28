@@ -2,6 +2,7 @@
 import ipaddress
 import logging
 import os
+from pathlib import Path
 import shlex
 import socket
 import subprocess
@@ -15,6 +16,7 @@ class IMSRelay:
     def __init__(self, at, serial, host, peer, port, data='/dev/zxic-ip-bridge'):
         self.at = at
         self.adb = ['adb', '-s', serial]
+        self.serial = serial
         self.host = str(ipaddress.IPv4Address(host))
         self.peer = str(ipaddress.IPv4Address(peer))
         self.port = int(port)
@@ -38,6 +40,9 @@ class IMSRelay:
         interface, self.local = matches[0]
         self.context = context
         self.cid = definition.cid
+        deploy = Path(__file__).resolve().parent.parent / 'scripts/deploy-ims-relay.sh'
+        subprocess.run([str(deploy), self.serial], check=True, timeout=30,
+                       stdout=subprocess.DEVNULL)
         args = ['/tmp/zxic-ipv6-relay-run.sh', '/tmp/zxic-ipv6-relay-arm', interface,
                 self.peer, str(self.port), self.host, self.local.ip.packed.hex()]
         self.remote = subprocess.Popen(self.adb + ['shell', shlex.join(args)],
