@@ -61,6 +61,17 @@ class CAT:
         self.indications = []
         self.next_poll = None
 
+    def card_changed(self):
+        self.profile = b''
+        self.mode = 0
+        self.cached_menu = None
+        self.cached_read = False
+        self.configuration_changed = False
+        self.next_poll = None
+        self.indications.clear()
+        while not self.notifications.empty():
+            self.notifications.get()
+
     def poll(self):
         if self.next_poll is not None and (self.client is not None or self.cached_menu is None) and time.monotonic() >= self.next_poll:
             self.next_poll = time.monotonic() + 5

@@ -38,6 +38,7 @@ def main():
         os.makedirs(os.path.dirname(os.path.abspath(args.auth_db)), exist_ok=True)
         uim, dms, nas = UIM(at, args.auth_db, args.sim_command), DMS(at), NAS(at)
         cat = CAT(uim)
+        uim.on_card_change = cat.card_changed
         os.makedirs(os.path.dirname(os.path.abspath(args.wms_db)), exist_ok=True)
         wms = WMS(at, args.wms_db)
         voice = VoiceUSSD(at, time.monotonic) if args.experimental_ussd else None
@@ -51,7 +52,7 @@ def main():
             serial = (at.path / 'serial').read_text().strip()
             relay_factory = lambda: IMSRelay(at, serial, config['host'], config['peer'], config['port'])
         wds = WDS(at, wda, relay_factory)
-        control = Control(cat, wms, voice, wds, wda)
+        control = Control(cat, wms, voice, wds, wda, uim)
         scan = NetworkScan(args.device)
         dispatcher = Dispatcher(uim, dms, control, nas, cat=cat, wms=wms, scan=scan, voice=voice, wds=wds, wda=wda)
         try:
@@ -68,6 +69,8 @@ def main():
                         os.write(bridge.fileno(), response)
                     if dispatcher.pending is None:
                         cat.poll()
+                        for indication in uim.poll_events():
+                            os.write(bridge.fileno(), indication)
                     for indication in cat.process_notifications():
                         os.write(bridge.fileno(), indication)
                     for indication in wms.process_notifications():

@@ -1,9 +1,11 @@
 """QMI UIM logical-channel operations backed by the modem's AT interface."""
 import hashlib
+import logging
 import re
 import sqlite3
 import struct
 import threading
+import time
 from contextlib import contextmanager
 
 
@@ -49,8 +51,76 @@ class UIM:
         self.lock = threading.Lock()
         self.channels = set()
         self.euicc_channels = set()
+        self.event_clients = {}
+        self.event_snapshot = None
+        self.next_event_poll = 0
+        self.on_card_change = None
         self.auth_db = sqlite3.connect(auth_database)
         self.auth_db.execute('CREATE TABLE IF NOT EXISTS attempts (digest BLOB PRIMARY KEY)')
+
+    def register_events(self, client, tlvs):
+        mask = tlvs[1]
+        if len(mask) != 4:
+            raise Malformed()
+        mask = int.from_bytes(mask, 'little')
+        if mask & ~0x11:
+            raise Unsupported()
+        if mask:
+            self.event_clients[client] = mask
+        else:
+            self.event_clients.pop(client, None)
+        if not self.event_clients:
+            self.event_snapshot = None
+        return []
+
+    def release(self, client):
+        self.event_clients.pop(client, None)
+        if not self.event_clients:
+            self.event_snapshot = None
+
+    def poll_events(self, now=None):
+        now = time.monotonic() if now is None else now
+        if not self.event_clients or now < self.next_event_poll:
+            return []
+        self.next_event_poll = now + 10
+        try:
+            with self.lock:
+                state = self.pin_state()
+                iccid = b''
+                if state == 7:
+                    sw, iccid = self.crsm(176, 0x2FE2, 0, 0, 10)
+                    if sw != b'\x90\x00' or len(iccid) != 10:
+                        raise RuntimeError('cannot read ICCID for card monitoring')
+                snapshot = (state, iccid)
+                old = self.event_snapshot
+                if old is None or old == snapshot:
+                    self.event_snapshot = snapshot
+                    return []
+                mask = 0
+                for value in self.event_clients.values():
+                    mask |= value
+                card = self.card_status() if mask & 1 else []
+                slot_changed = (old[0] is None) != (state is None)
+                slot = self.slot_status() if mask & 0x10 and slot_changed else []
+                card_changed = state is None or (old[1] and iccid and old[1] != iccid)
+                if state is None:
+                    self.channels.clear()
+                    self.euicc_channels.clear()
+                if card_changed and self.on_card_change:
+                    self.on_card_change()
+                self.event_snapshot = snapshot
+        except RuntimeError as error:
+            logging.warning('SIM status monitoring failed: %s', error)
+            return []
+        indications = []
+        for client, mask in self.event_clients.items():
+            for event_mask, message, values in ((1, 0x32, card), (0x10, 0x48, slot)):
+                if not mask & event_mask or not values:
+                    continue
+                payload = b''.join(struct.pack('<BH', tag, len(value)) + value for tag, value in values)
+                body = struct.pack('<BHHH', 4, 0, message, len(payload)) + payload
+                indications.append(struct.pack('<BHBBB', 1, len(body) + 5, 0x80, 0x0b, client) + body)
+        return indications
 
     def shutdown(self):
         try:
