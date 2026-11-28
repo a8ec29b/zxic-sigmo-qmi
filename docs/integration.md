@@ -1,16 +1,16 @@
 # 接入记录
 
-目标为当前本机 Sigmo `2e94821b19919750461bf37290766b435b4f7b43`，它使用 `wwan-go v0.0.1` 发现并访问 QMI 设备。设备发现检查 `/sys/class/wwan` 和 `/sys/class/usbmisc` 的协议和字符设备；默认先尝试 qmi-proxy，然后直接打开节点。仓库中的 WWAN 模块提供实验性的用户态消息桥，实机已加载，Sigmo 已发现 modem 和 SIM。它只解决控制端点发现，尚未提供数据接口。
+目标为当前本机 Sigmo `2e94821b19919750461bf37290766b435b4f7b43`，它使用 `wwan-go v0.0.1` 发现并访问 QMI 设备。设备发现检查 `/sys/class/wwan` 和 `/sys/class/usbmisc` 的协议和字符设备；默认先尝试 qmi-proxy，然后直接打开节点。仓库中的 WWAN 模块提供实验性的用户态消息桥，实机已加载，Sigmo 已发现 modem 和 SIM。实验模块同时提供供 IMS 原始 IP 转发使用的数据接口。
 
 | 部分 | 当前实现 | 验证范围 |
 | --- | --- | --- |
 | CTL | 服务版本、客户端 ID 分配和释放、同步 | 单元测试，以及 wwan-go DMS 实际交互 |
 | DMS | 设备身份、射频状态和 LTE 能力查询 | 已通过 wwan-go 对连接的棒子进行只读查询；最大速率填零，硬件版本返回空字符串，表示尚无 AT 来源 |
-| UIM | 逻辑通道、APDU、IMS AKA、卡和卡槽状态，以及部分 SIM 文件的只读映射 | 通过 wwan-go 实机读取卡状态、卡槽、ICCID，列举 EF.DIR 应用并读取 USIM EF.AD；通过 Sigmo 的 MCP 接口读取安全元件及配置，验证昵称修改和恢复、下载测试配置及切换配置往返；AKA 和配置删除尚未端到端验证 |
+| UIM | 逻辑通道、APDU、IMS AKA、卡和卡槽状态，以及部分 SIM 文件的只读映射 | 通过 wwan-go 实机读取卡状态、卡槽、ICCID，列举 EF.DIR 应用并读取 USIM EF.AD；通过 Sigmo 的 MCP 接口读取安全元件及配置，验证昵称修改和恢复、下载测试配置及切换配置往返；AKA 已通过中国移动 VoLTE 与 One NZ Wi-Fi Calling 鉴权；配置删除尚未端到端验证 |
 | NAS | 驻网和分组附着状态查询、网络选择查询和设置、数字格式运营商编号、无信号时的空信号信息、网络扫描 | wwan-go 实机状态查询成功；网络选择模式已实机读取自动模式，选网设置及数字运营商映射仅离线验证；扫描已用 0581 实机返回五个运营商，Sigmo 端到端扫描待验证；有效信号测量、频段及事件待实现 |
 | WMS | 部分实现 | SIM 存储查询、已发送和未发送短信写入、设备 PDU 存储、发送和到达事件已映射；SIM 中测试 PDU 已验证写入、列表、读取及删除，事件订阅及空存储同步已实机启动；真实短信收发、长短信和与厂商后台并存仍待验证 |
 | Voice | 实验性 USSD 请求和事件转译，默认关闭 | 使用模拟 AT 验证等待、通知、取消及超时；实网、编码和 Sigmo 交互待验证 |
-| WDS / WDA | WDS 只读配置列表和配置查询映射到当前 PDP 定义；WDA 支持 raw-IP 和 QMAP 格式协商 | `qmicli` 已实机读到 `web` 和 `ims`，并验证两种数据格式切换；WDS 配置写入、会话及断连仍待实现 |
+| WDS / WDA | WDS 只读配置查询及单个已有 IPv6 IMS PDP 的实验性会话；WDA 支持 raw-IP 和 QMAP 格式协商 | 已经通过 Sigmo 使用 IMS 会话完成中国移动 VoLTE 注册；多 PDP、IPv4、配置写入和自主建立 PDP 待实现 |
 | CAT | 部分实现 | 用户已在 eSTK.me 卡上验证所有 STK 功能，包括输入提交；其他卡的主动命令覆盖仍有待验证 |
 | IMSA / IMSS | 待实现 | 需要对照 Sigmo 实际请求和设备能力 |
 
@@ -74,15 +74,15 @@ USSD 调查：Sigmo 使用 QMI Voice 同步发起请求、单独应答及取消�
 
 更换有效卡后实测：`0581` 返回已驻网 LTE，`CSQ` 为 `144,99,17`，`CESQ` 为 `99,99,255,255,24,44`；设备 NV 的 `lte_rsrp` 为 -97。当前 QMI LTE 信号结构要求 RSSI、RSRQ、RSRP、SNR 一起返回，而已知 AT 输出还不能确认 RSSI 和 SNR 的单位，因此信号查询暂返回无测量而非不支持，使 Sigmo 状态监听保持运行；实际信号显示仍未完成。该卡选择 USIM AID 时 P2=00 返回 `6A86`，P2=04 成功；桥仅在明确收到 `6A86` 时进行此兼容选择。读取透明文件长度为零时按文件属性读取剩余内容；通过 `qmicli` 已实机验证完整 ICCID 与 IMSI，Sigmo 日志也确认加载了卡资料。
 
-在此有效卡上，使用旧项目记录的 `ZPDPACT` 请求后，`CGACT` 显示默认 CID 1 和 IMS CID 2 均活动，设备 `wan2` 具有全局 IPv6 `/126` 地址；`CGCONTRDP=2` 报告链路本地地址以及两个 P-CSCF。`active_runtime_contexts` 按 `CGDCONT` 的 APN 和 `CGACT` 的活动状态筛选 CID，再读取对应运行参数；已在当前设备发现 IMS CID 2 和两个 P-CSCF，但不推断该承载的所有权。`ipv6_interface` 可在调用者已确认 CID 到设备接口映射时，按接口标识匹配 `/proc/net/if_inet6` 中唯一的可用全局地址及前缀；已用此次实机响应验证。当前 IMS 承载仍在设备上活动，Sigmo WDS 会话和 IMS 注册尚未接入或验证。
+在此有效卡上，使用旧项目记录的 `ZPDPACT` 请求后，`CGACT` 显示默认 CID 1 和 IMS CID 2 均活动，设备 `wan2` 具有全局 IPv6 `/126` 地址；`CGCONTRDP=2` 报告链路本地地址以及两个 P-CSCF。`active_runtime_contexts` 按 `CGDCONT` 的 APN 和 `CGACT` 的活动状态筛选 CID，再读取对应运行参数；已在当前设备发现 IMS CID 2 和两个 P-CSCF，但不推断该承载的所有权。`ipv6_interface` 可在调用者已确认 CID 到设备接口映射时，按接口标识匹配 `/proc/net/if_inet6` 中唯一的可用全局地址及前缀；已用此次实机响应验证。当时 IMS 承载仍在设备上活动，后续已完成 Sigmo WDS 会话和 IMS 注册的实验验证。
 
 当前测试版 Sigmo 的 VoLTE 有独立于 `wwan-go` 普通连接的 QMAP 路径：它要求父网卡的设备链接形如 USB 接口，并通过 `qmi/add_mux`、`qmi/del_mux` 和 `upper_qmimux*` 发现与管理 mux 网卡，再以相应 mux ID 绑定 WDS。实验模块已提供这些 sysfs 属性和可创建的 mux 网卡，设备链接使用合成的 `zxic-qmi:1.N` 名称，`N` 对应当前 USB AT 接口号。两条临时 mux 的创建、索引顺序、定向接收入站 QMAP 帧和清理已在当前主机验证；上行、同时承载多个 PDP 的转发及端到端数据流尚未验证。主机转发器可用 `--mux` 选择一个 mux 并转换 QMAP 帧，同一数据设备目前只能由一个转发进程打开，因此还不能并行转发多个承载。模块把数据口打开作为 carrier 信号，仍未与 WDS 会话生命周期关联。
 
-WDS 现在记录各客户端的 mux 绑定和 IP 协议族，允许 IPv4、IPv6 客户端绑定同一个 mux，释放客户端时清除记录。绑定会核对 QMAP 模式、端点和现有 mux；WDS 启停网络、会话与转发的关联仍未实现，Sigmo 的实际连接尚未验证。
+WDS 现在记录各客户端的 mux 绑定和 IP 协议族，允许 IPv4、IPv6 客户端绑定同一个 mux，释放客户端时清除记录。绑定会核对 QMAP 模式、端点和现有 mux；WDS 启停网络和会话与转发关联已在后续实验中实现。
 
 桥接管理器可选用 `--sigmo /绝对路径/到/sigmo` 接管测试用 Sigmo：`bridge-control.py sigmo-start`、`sigmo-stop`、`sigmo-restart` 和 `sigmo-status` 管理该进程。它以启动管理器的用户身份运行，能力边界保留 `CAP_NET_ADMIN` 和 `CAP_NET_RAW`，分别用于网卡配置和 IMS ESP 套接字；使用原用户 HOME 和数据库，监听本机 9527；日志写入用户运行时目录的 `zxic-sigmo.log`。原 Sigmo 进程需要先停止才能使用同一监听端口；管理器退出时会停止它启动的 Sigmo。
 
-当前测试棒的 `ZEMSCIQ=1` 报告中，小区 ID、跟踪区和 PCI 与 `CEREG` 和厂商状态一致，第八项为 39148，落在同时报告的 LTE 40 频段范围内；据此实验性地将该项作为服务小区 EARFCN 提供给 QMI NAS，且只在小区 ID、跟踪区和注册状态吻合时提供。其他固件与频段仍需验证字段语义。Sigmo 已从此前的“缺少 EARFCN”继续进入 IMS 客户端初始化，目前因为 WDS Start Network 未实现而停止。
+当前测试棒的 `ZEMSCIQ=1` 报告中，小区 ID、跟踪区和 PCI 与 `CEREG` 和厂商状态一致，第八项为 39148，落在同时报告的 LTE 40 频段范围内；据此实验性地将该项作为服务小区 EARFCN 提供给 QMI NAS，且只在小区 ID、跟踪区和注册状态吻合时提供。其他固件与频段仍需验证字段语义。当时 Sigmo 从“缺少 EARFCN”继续进入 IMS 客户端初始化；WDS Start Network 已在后续实验中实现。
 
 WDA Get/Set Data Format 对应内核数据接口的实际模式，支持 raw-IP 和单帧 QMAP；设备口已打开或仍有 mux 时拒绝切换。已通过真实 QMI 端口验证 raw-IP → QMAP → raw-IP 和存在 mux 时的拒绝。该状态只控制桥的数据格式，不表示棒子上有 QMI 或承载已连接。Sigmo 需要网络管理权限来启用和配置接口，当前普通用户启动的 Sigmo 进程没有 `CAP_NET_ADMIN`。`wwan-go` 普通 QMI 数据连接对部分非 embedded 端点可直接使用网卡，但不能据此认为该 Sigmo 版本的 VoLTE 会走相同路径。
 
@@ -92,6 +92,8 @@ WDS 配置查询将 `CGDCONT?` 中的 CID 和当前 APN、PDP 类型映射为只
 
 实验性 IMS 转发现已连接 WDS 会话：启用本地 `.experimental-ims-relay.json` 后，仅在发现唯一活动的 IPv6 IMS PDP、成功启动设备端转发并完成握手时返回会话句柄；停止会话只停止转发，不改变棒内原有 PDP。虚拟 QMAP 链路报告 `fe80::1` 为本地虚拟对端，并非运营商网关。建立会话时自动使用 clang、lld 编译 ARM 转发程序，并通过 ADB 将它和启动脚本部署至设备 `/tmp`，设备重启后的下一次会话会重新部署；链路配置仍是手工指定，尚不支持 IPv4、多个 PDP 或自动恢复。握手没有身份认证，仅适合可信的测试链路。
 
-使用中国移动有效卡实测，Sigmo 经虚拟 QMAP 网卡、主机与设备 IPv6 转发完成 IMS AKA 鉴权，收到受 ESP 保护的 REGISTER 200 OK，并显示 IMS registered。此结果验证该卡、设备和会话下的 IMS 注册与双向 ESP，不代表电话、短信、其他运营商或持久运行已经通过。设备原有 IMS 进程当时仍在，尚未迁移或移除。用户随后更换为 eSTK.me 和 One NZ 卡，需要单独验证。
+使用中国移动有效卡实测，Sigmo 经虚拟 QMAP 网卡、主机与设备 IPv6 转发完成 IMS AKA 鉴权，收到受 ESP 保护的 REGISTER 200 OK，并显示 IMS registered。此结果验证该卡、设备和会话下的 IMS 注册与双向 ESP，不代表电话、短信、其他运营商或持久运行已经通过。设备原有 IMS 进程当时仍在，尚未迁移或移除。用户随后更换为 eSTK.me 和 One NZ 卡，其 Wi-Fi Calling 已单独验证注册。
 
 One NZ 测试卡的 USIM AID 带有额外字节，鉴权时固定使用 AID 前缀会导致应用选择失败。现从 EF.DIR 取得唯一 USIM 的完整 AID 后执行 AKA；已在 eSTK.me + One NZ 上通过 EAP-AKA 和 Wi-Fi Calling IMS 注册，收到 REGISTER 200 OK。尚未验证通话和短信。
+
+One NZ 当前只读状态为自动选网、正在搜索、未分组附着；`CESQ` 返回 CME 6010。此时不能据此判断具体信号测量或把 APN 作为未驻网的确定原因。当前 Wi-Fi Calling 使用主机系统网络，通话和短信实测暂缓。
