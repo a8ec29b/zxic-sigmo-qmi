@@ -24,6 +24,8 @@ SIM 存储的 QMI Raw Write 通过 `CMGW` 支持已发送和未发送 PDU；接�
 
 当前卡状态来自 `AT+CPIN?` 和 `AT+CRSM` 读取的 EF.DIR，只有唯一 USIM 应用时才标记主应用。QMI 文件读取支持 MF 下的 EF.DIR、EF.ICCID、EF.ARR，以及唯一 USIM 应用的直接子文件；属性查询仅转换已识别的 EF.ARR 规则。ISIM、其他文件路径、复杂访问规则和卡状态变更事件仍待实现。未知 PIN 状态和重试次数保持未知；`AT+ZATR?` 和 `AT+ATR?` 均不支持。固件的 `AT+ZCARDATR?` 在通知开启时同时返回开关和真实 ATR；转译进程读取该值并通过 QMI UIM Get ATR 返回。Sigmo 已据此识别 eUICC。
 
+Sigmo 使用的主 USIM PIN1 验证、PUK 解锁、PIN 开关及修改请求现分别转为 `CPIN`、`CLCK` 和 `CPWD`。只接受数字凭据和主配置会话，不自动重试；已用模拟 AT 响应验证命令和部分明确的 CME 错误映射，未对实卡执行 PIN 操作。设备对锁卡时 EF.DIR 的访问、PIN 重试次数和固件实际错误码仍需实机确认，不能宣称 PIN 管理已端到端通过。
+
 当前工具环境的进程继承 `NoNewPrivs: 1`，使 `pkexec` 无法获得 root；已由用户在本机终端启动实验 WWAN 内核模块。`CCHO` 把产品 AID 探测的卡响应折叠为 CME 15；改用 `ZSIM` 发送 MANAGE CHANNEL 和 SELECT 后，Sigmo 的只读接口已取得安全元件和配置清单。重启桥接并刷新 SIM 状态后，网页已识别 eUICC 并显示六个配置。设备上现有的原厂后台和用户态 IMS 均未停止或卸载。
 
 转译进程启动时查询 `ZCARDATR`，必要时开启通知并再次查询；退出时恢复原开关。每次 QMI Get ATR 都重新查询并返回设备当前报告的 ATR；查询未返回 ATR 时返回不支持，避免复用旧值。飞行模式开关测试后已恢复关闭状态，配置仍可读取。按需读取 ATR 已通过空闲 AT 接口实机验证；昵称修改及恢复已通过 Sigmo 实机验证；一个公开测试码下载成功并新增停用配置，另两个测试码分别被拒绝和返回无可用配置。切换配置时，设备曾在卡已启用目标的情况下返回 `91xx`，Sigmo 将其当成错误；针对 eUICC 逻辑通道转换该成功状态后，Sigmo 切换及恢复原配置均返回成功，并已复查卡状态。切换期间曾短暂无法打开逻辑通道，UIM provisioning 和卡状态事件尚未实现；SIM Toolkit 待处理命令的 QMI CAT 转发及实体卡更换仍需验证。

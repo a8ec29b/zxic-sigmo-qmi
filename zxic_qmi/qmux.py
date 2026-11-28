@@ -3,7 +3,7 @@ import struct
 import logging
 from dataclasses import dataclass
 
-from .uim import Malformed, Unsupported
+from .uim import Malformed, PINError, Unsupported
 
 
 @dataclass(frozen=True)
@@ -73,6 +73,8 @@ def translate(frame, uim, dms=None, control=None, nas=None, cat=None, wms=None, 
         return request.response(error=1)
     except Unsupported:
         return request.response(error=94)
+    except PINError as error:
+        return request.response(error=error.code)
     except RuntimeError as error:
         logging.warning('QMI service 0x%02x message 0x%04x: %s', request.service, request.message, error)
         return request.response(error=3)

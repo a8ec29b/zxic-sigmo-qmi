@@ -17,6 +17,11 @@ class Malformed(Exception):
     pass
 
 
+class PINError(Exception):
+    def __init__(self, code):
+        self.code = code
+
+
 def _one(value):
     if len(value) != 1:
         raise Malformed()
@@ -159,6 +164,8 @@ class UIM:
                 return self.file_attributes(tlvs)
             if message == 0x34:
                 return self.authenticate(tlvs)
+            if message in (0x25, 0x26, 0x27, 0x28):
+                return self.pin_operation(message, tlvs)
             if message not in (0x42, 0x3F, 0x3B):
                 raise Unsupported()
             if _one(tlvs[0x01]) != 1:
@@ -170,6 +177,53 @@ class UIM:
             if message == 0x3B:
                 return self.send(tlvs)
             raise Unsupported()
+
+    def pin_operation(self, message, tlvs):
+        if set(tlvs) != {1, 2} or tlvs[1] != b'\x00\x00':
+            raise Unsupported()
+        value = tlvs[2]
+        if not value:
+            raise Malformed()
+        if value[0] != 1:
+            raise Unsupported()
+        pos = 1
+        if message == 0x25:
+            if len(value) < 2 or value[1] not in (0, 1):
+                raise Malformed()
+            enable = value[1]
+            pos += 1
+
+        def credential():
+            nonlocal pos
+            if pos >= len(value):
+                raise Malformed()
+            size = value[pos]
+            pos += 1
+            part = value[pos:pos + size]
+            pos += size
+            if len(part) != size or not 4 <= size <= 8 or not all(48 <= c <= 57 for c in part):
+                raise Malformed()
+            return part.decode('ascii')
+
+        first = credential()
+        second = credential() if message in (0x27, 0x28) else None
+        if pos != len(value) or (message == 0x27 and len(first) != 8):
+            raise Malformed()
+        if message == 0x25:
+            command = f'AT+CLCK="SC",{enable},"{first}"'
+        elif message == 0x26:
+            command = f'AT+CPIN="{first}"'
+        elif message == 0x27:
+            command = f'AT+CPIN="{first}","{second}"'
+        else:
+            command = f'AT+CPWD="SC","{first}","{second}"'
+        try:
+            self.at.at(command)
+        except RuntimeError as error:
+            match = re.search(r'\+CME ERROR:\s*(\d+)', str(error))
+            code = {11: 104, 12: 106, 16: 12}.get(int(match.group(1)), 3) if match else 3
+            raise PINError(code) from None
+        return []
 
     def crsm(self, command, file_id, p1, p2, p3):
         result = self.at.at(f'AT+CRSM={command},{file_id},{p1},{p2},{p3}')
