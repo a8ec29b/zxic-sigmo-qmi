@@ -443,7 +443,10 @@ class AuthenticateTest(unittest.TestCase):
                 return super().at(command)
         at = AuthAT()
         auth = b'\x03\x22\x00\x10' + bytes(range(16)) + b'\x10' + bytes(range(16))
-        result = translate(request(0x34, [(1, b'\x00\x00'), (2, auth)]), UIM(at))
+        uim = UIM(at)
+        uim.usim_applications = lambda: [bytes.fromhex('A000000087100201')]
+        result = translate(request(0x34, [(1, b'\x00\x00'), (2, auth)]), uim)
+        self.assertTrue(any('A000000087100201' in command for command in at.commands))
         values = decode_response(result)[2]
         self.assertEqual(values[0x11], b'\x04\x00\xDC\x00\xAA\xBB')
         self.assertEqual(at.commands[-1], 'AT+ZSIM=8,00708001,0')

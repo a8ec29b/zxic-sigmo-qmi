@@ -411,7 +411,12 @@ class UIM:
             raise Malformed()
         if session[0] not in (0, 4, 6):
             raise Unsupported()
-        aid = session[2:] or bytes.fromhex('A0000000871002')
+        aid = session[2:]
+        if not aid:
+            apps = self.usim_applications()
+            if len(apps) != 1:
+                raise Unsupported()
+            aid = apps[0]
         auth = tlvs[0x02]
         if len(auth) != 37 or auth[0] not in (3, 11) or auth[1:3] != b'\x22\x00' or auth[3] != 16 or auth[20] != 16:
             raise Unsupported()

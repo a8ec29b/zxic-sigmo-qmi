@@ -93,3 +93,5 @@ WDS 配置查询将 `CGDCONT?` 中的 CID 和当前 APN、PDP 类型映射为只
 实验性 IMS 转发现已连接 WDS 会话：启用本地 `.experimental-ims-relay.json` 后，仅在发现唯一活动的 IPv6 IMS PDP、成功启动设备端转发并完成握手时返回会话句柄；停止会话只停止转发，不改变棒内原有 PDP。虚拟 QMAP 链路报告 `fe80::1` 为本地虚拟对端，并非运营商网关。当前需要在设备 `/tmp` 中预先部署 `zxic-ipv6-relay-arm` 和 `zxic-ipv6-relay-run.sh`，设备重启后须重新部署；链路配置仍是手工指定，尚不支持 IPv4、多个 PDP 或自动恢复。握手没有身份认证，仅适合可信的测试链路。
 
 使用中国移动有效卡实测，Sigmo 经虚拟 QMAP 网卡、主机与设备 IPv6 转发完成 IMS AKA 鉴权，收到受 ESP 保护的 REGISTER 200 OK，并显示 IMS registered。此结果验证该卡、设备和会话下的 IMS 注册与双向 ESP，不代表电话、短信、其他运营商或持久运行已经通过。设备原有 IMS 进程当时仍在，尚未迁移或移除。用户随后更换为 eSTK.me 和 One NZ 卡，需要单独验证。
+
+One NZ 测试卡的 USIM AID 带有额外字节，鉴权时固定使用 AID 前缀会导致应用选择失败。现从 EF.DIR 取得唯一 USIM 的完整 AID 后执行 AKA；已在 eSTK.me + One NZ 上通过 EAP-AKA 和 Wi-Fi Calling IMS 注册，收到 REGISTER 200 OK。尚未验证通话和短信。
