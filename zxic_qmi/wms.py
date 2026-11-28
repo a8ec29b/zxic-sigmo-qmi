@@ -64,10 +64,11 @@ class WMS:
                 self.at._at('AT+CNMI=' + self.original_cnmi)
             self.original_cnmi = None
 
-    def shutdown(self):
+    def shutdown(self, restore_cnmi=True):
         try:
-            for client in tuple(self.clients):
-                self.release(client)
+            if restore_cnmi:
+                for client in tuple(self.clients):
+                    self.release(client)
         finally:
             self.db.close()
 

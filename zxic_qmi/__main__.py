@@ -83,7 +83,7 @@ def main():
                     wds.shutdown()
                 finally:
                     try:
-                        wms.shutdown()
+                        wms.shutdown(restore_cnmi=at.monitor_error is None)
                     finally:
                         uim.shutdown()
 

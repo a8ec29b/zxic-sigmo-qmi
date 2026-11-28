@@ -1,4 +1,5 @@
 import struct
+import sqlite3
 import threading
 import tempfile
 import unittest
@@ -111,6 +112,14 @@ class WMSTest(unittest.TestCase):
         self.send(1, [(0x10, b'\x00')])
         self.assertEqual(self.at.commands[-1], 'AT+CNMI=1,1,0,0,0')
         self.assertIn(5, Control(wms=self.wms).clients)
+
+    def test_shutdown_after_usb_monitor_failure_skips_cnmi_restore(self):
+        self.send(1, [(0x10, b'\x01')])
+        self.at.commands.clear()
+        self.wms.shutdown(restore_cnmi=False)
+        self.assertEqual(self.at.commands, [])
+        with self.assertRaises(sqlite3.ProgrammingError):
+            self.wms.db.execute('SELECT 1')
 
     def test_device_store_survives_restarting_bridge(self):
         with tempfile.TemporaryDirectory() as directory:
