@@ -22,7 +22,12 @@ class Dispatcher:
         self.deadline = None
 
     def submit(self, frame):
-        self.queue.append((frame, Request.parse(frame)))
+        try:
+            request = Request.parse(frame)
+        except Malformed:
+            logging.warning('discarding malformed QMI frame')
+            return self.drain()
+        self.queue.append((frame, request))
         return self.drain()
 
     def timeout(self):

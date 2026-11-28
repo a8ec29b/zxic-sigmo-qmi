@@ -32,6 +32,14 @@ class DMS:
 
 
 class DispatcherTest(unittest.TestCase):
+    def test_malformed_frame_does_not_stop_following_requests(self):
+        dms = DMS()
+        dispatcher = Dispatcher(None, dms, None, None)
+        with self.assertLogs(level='WARNING'):
+            self.assertEqual(dispatcher.submit(b'\x00'), [])
+        self.assertEqual(len(dispatcher.submit(dms_request(0x2D))), 1)
+        self.assertEqual(dms.calls, [0x2D])
+
     def test_euicc_response_segments_are_not_interrupted_by_dms(self):
         at, dms = SegmentedAT(), DMS()
         uim = UIM(at)
