@@ -24,7 +24,9 @@ SIM 存储的 QMI Raw Write 通过 `CMGW` 支持已发送和未发送 PDU；接�
 
 当前卡状态来自 `AT+CPIN?` 和 `AT+CRSM` 读取的 EF.DIR，只有唯一 USIM 应用时才标记主应用。QMI 文件读取支持 MF 下的 EF.DIR、EF.ICCID、EF.ARR，以及唯一 USIM 应用的直接子文件；属性查询仅转换已识别的 EF.ARR 规则。ISIM、其他文件路径、复杂访问规则和卡状态变更事件仍待实现。未知 PIN 状态和重试次数保持未知；`AT+ZATR?` 和 `AT+ATR?` 均不支持。固件的 `AT+ZCARDATR?` 在通知开启时同时返回开关和真实 ATR；转译进程读取该值并通过 QMI UIM Get ATR 返回。Sigmo 已据此识别 eUICC。
 
-Sigmo 使用的主 USIM PIN1 验证、PUK 解锁、PIN 开关及修改请求现分别转为 `CPIN`、`CLCK` 和 `CPWD`。只接受数字凭据和主配置会话，不自动重试；已用模拟 AT 响应验证命令和部分明确的 CME 错误映射，未对实卡执行 PIN 操作。设备对锁卡时 EF.DIR 的访问、PIN 重试次数和固件实际错误码仍需实机确认，不能宣称 PIN 管理已端到端通过。
+Sigmo 使用的主 USIM PIN1 验证、PUK 解锁、PIN 开关及修改请求现分别转为 `CPIN`、`CLCK` 和 `CPWD`。只接受数字凭据和主配置会话，不自动重试；已用模拟 AT 响应验证命令和部分明确的 CME 错误映射，未对实卡执行 PIN 操作。设备对锁卡时 EF.DIR 的访问、锁卡后的重试次数和固件实际错误码仍需实机确认，不能宣称 PIN 管理已端到端通过。
+
+当前 0581 固件的 `ZRAP?` 返回四个计数；厂商程序将第一个和第三个用于 PIN1 和 PUK1 的剩余次数。实机查询得到 `3,3,10,10`，与厂商状态的 PIN1 3 次、PUK1 10 次一致；`CLCK="SC",2` 返回 0。桥将这两个查询与 CPIN 状态结合，只有状态及两项次数均有来源时才填写 QMI PIN1 信息。独占 QMI 的 qmicli 已实机读到 PIN1 disabled、PIN 3 次和 PUK 10 次；锁定状态及其他固件的行为仍待验证，不支持这些查询时维持未知。
 
 当前工具环境的进程继承 `NoNewPrivs: 1`，使 `pkexec` 无法获得 root；已由用户在本机终端启动实验 WWAN 内核模块。`CCHO` 把产品 AID 探测的卡响应折叠为 CME 15；改用 `ZSIM` 发送 MANAGE CHANNEL 和 SELECT 后，Sigmo 的只读接口已取得安全元件和配置清单。重启桥接并刷新 SIM 状态后，网页已识别 eUICC 并显示六个配置。设备上现有的原厂后台和用户态 IMS 均未停止或卸载。
 

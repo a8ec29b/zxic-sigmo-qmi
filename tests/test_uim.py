@@ -339,6 +339,27 @@ class UIMTest(unittest.TestCase):
         slot = decode_response(translate(request(0x47, []), uim))[2][0x10]
         self.assertEqual(slot, b'\x01' + struct.pack('<IIBB', 1, 1, 1, 0))
 
+    def test_card_pin_status_uses_vendor_retry_counts_and_protection(self):
+        class PINAT:
+            def __init__(self, enabled):
+                self.enabled = enabled
+
+            def at(self, command):
+                if command == 'AT+ZRAP?':
+                    return '+ZRAP: 3,3,10,10\r\nOK\r\n'
+                if command == 'AT+CLCK="SC",2':
+                    return f'+CLCK: {self.enabled}\r\nOK\r\n'
+                raise AssertionError(command)
+
+        for enabled, pin_state in ((0, 3), (1, 2)):
+            uim = UIM(PINAT(enabled))
+            try:
+                self.assertEqual(uim.pin_status(7), bytes((0, pin_state, 3, 10, 0, 0, 0)))
+                self.assertEqual(uim.pin_status(2), bytes((0, 1, 3, 10, 0, 0, 0)))
+                self.assertEqual(uim.pin_status(3), bytes((0, 4, 3, 10, 0, 0, 0)))
+            finally:
+                uim.shutdown()
+
     def test_qmux_rejects_truncated_tlv(self):
         frame = request(0x42, [(1, b'\x01')])
         broken = frame[:-1]

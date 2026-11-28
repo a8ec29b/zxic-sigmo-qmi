@@ -252,12 +252,37 @@ class UIM:
         if state is None:
             return [(0x10, indexes + b'\x01\x00\x00\x00\x00\x00\x00')]
         apps = self.usim_applications()
+        pin = self.pin_status(state) if len(apps) == 1 else b'\x00' * 7
         if len(apps) == 1:
             indexes = b'\x00\x00' + indexes[2:]
         card = b'\x01\x00\x00\x00\x00' + bytes([len(apps)])
         for aid in apps:
-            card += bytes([2, state, 0, 0, 0, 0, len(aid)]) + aid + b'\x00' * 7
+            card += bytes([2, state, 0, 0, 0, 0, len(aid)]) + aid + pin
         return [(0x10, indexes + b'\x01' + card)]
+
+    def pin_status(self, state):
+        unknown = b'\x00' * 7
+        try:
+            retries = self.at.at('AT+ZRAP?')
+            match = re.search(r'\+ZRAP:\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)', retries)
+            if not match:
+                return unknown
+            pin1, _pin2, puk1, _puk2 = map(int, match.groups())
+            if pin1 > 255 or puk1 > 255:
+                return unknown
+            if state == 7:
+                protection = self.at.at('AT+CLCK="SC",2')
+                match = re.search(r'\+CLCK:\s*([01])(?:\s|$)', protection)
+                if not match:
+                    return unknown
+                pin_state = 2 if match.group(1) == '1' else 3
+            else:
+                pin_state = {2: 1, 3: 4}.get(state, 0)
+                if not pin_state:
+                    return unknown
+            return bytes((0, pin_state, pin1, puk1, 0, 0, 0))
+        except RuntimeError:
+            return unknown
 
     def usim_applications(self):
         sw, fcp = self.crsm(192, 0x2F00, 0, 0, 15)
