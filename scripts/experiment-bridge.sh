@@ -18,26 +18,17 @@ if [ "$#" -eq 2 ]; then
     fi
     case "$2" in zsim|zsim-quoted|csim|csim-quoted) ;; *) echo "不支持的 SIM 命令格式: $2" >&2; exit 2 ;; esac
 fi
-if [ ! -r "/sys/bus/usb/devices/$device/idVendor" ] ||
-   [ "$(cat "/sys/bus/usb/devices/$device/idVendor")" != 19d2 ]; then
-    echo "未找到指定的中兴 USB 设备: $device" >&2
-    exit 1
-fi
-
 modprobe wwan
-if [ "$(cat "/sys/bus/usb/devices/$device/idProduct")" = 0536 ]; then
-    interface_number=3
-else
-    interface_number=4
-fi
-insmod "$project/kernel/zxic_wwan.ko" data_port=1 interface_number="$interface_number"
+loaded_interface=
 worker=
 cleanup() {
     if [ -n "$worker" ]; then
         kill -TERM "$worker" 2>/dev/null || true
         wait "$worker" 2>/dev/null || true
     fi
-    rmmod zxic_wwan || echo "无法卸载实验模块，请检查仍在使用的进程。" >&2
+    if [ -n "$loaded_interface" ]; then
+        rmmod zxic_wwan || echo "无法卸载实验模块，请检查仍在使用的进程。" >&2
+    fi
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -47,42 +38,86 @@ cd "$project"
 if [ -f .experimental-ims-relay.json ]; then
     set -- "$@" --experimental-ims-relay .experimental-ims-relay.json
 fi
-python3 -m zxic_qmi --device "$device" "$@" &
-worker=$!
-port=
-attempt=0
-while [ "$attempt" -lt 100 ]; do
-    kill -0 "$worker" 2>/dev/null || { wait "$worker"; exit 1; }
-    for entry in /sys/class/wwan/*qmi*; do
-        [ -e "$entry" ] || continue
-        case "$(readlink -f "$entry")" in
-            */zxic-qmi:1.*/*)
-                node=/dev/$(basename "$entry")
-                if [ -c "$node" ]; then port=$node; break; fi
+run_worker() {
+    python3 -m zxic_qmi --device "$device" "$@" &
+    worker=$!
+    port=
+    attempt=0
+    while [ "$attempt" -lt 100 ]; do
+        if ! kill -0 "$worker" 2>/dev/null; then
+            wait "$worker" || true
+            worker=
+            return 1
+        fi
+        for entry in /sys/class/wwan/*qmi*; do
+            [ -e "$entry" ] || continue
+            case "$(readlink -f "$entry")" in
+                */zxic-qmi:1.*/*)
+                    node=/dev/$(basename "$entry")
+                    if [ -c "$node" ]; then port=$node; break; fi
+                    ;;
+            esac
+        done
+        [ -n "$port" ] && break
+        attempt=$((attempt + 1))
+        sleep 0.1
+    done
+    if [ -z "$port" ]; then
+        echo "实验 QMI 端口未出现。" >&2
+        kill -TERM "$worker" 2>/dev/null || true
+        wait "$worker" || true
+        worker=
+        return 1
+    fi
+
+    if ! udevadm settle --timeout=5 ||
+       ! chown "$PKEXEC_UID" "$port" || ! chmod 0600 "$port" ||
+       ! chown "$PKEXEC_UID" /dev/zxic-ip-bridge || ! chmod 0600 /dev/zxic-ip-bridge; then
+        kill -TERM "$worker" 2>/dev/null || true
+        wait "$worker" || true
+        worker=
+        return 1
+    fi
+    for qmi in /sys/class/net/zxic*/qmi; do
+        [ -d "$qmi" ] || continue
+        case "$(readlink -f "$qmi/../device")" in
+            */zxic-qmi:1.*)
+                if ! chown "$PKEXEC_UID" "$qmi/add_mux" "$qmi/del_mux" "$qmi/raw_ip"; then
+                    kill -TERM "$worker" 2>/dev/null || true
+                    wait "$worker" || true
+                    worker=
+                    return 1
+                fi
                 ;;
         esac
     done
-    [ -n "$port" ] && break
-    attempt=$((attempt + 1))
-    sleep 0.1
-done
-if [ -z "$port" ]; then
-    echo "实验 QMI 端口未出现。" >&2
-    exit 1
-fi
+    echo "实验 QMI 端口: $port；按 Ctrl+C 停止并清理。"
+    status=0
+    wait "$worker" || status=$?
+    worker=
+    return "$status"
+}
 
-udevadm settle --timeout=5
-chown "$PKEXEC_UID" "$port"
-chmod 0600 "$port"
-chown "$PKEXEC_UID" /dev/zxic-ip-bridge
-chmod 0600 /dev/zxic-ip-bridge
-for qmi in /sys/class/net/zxic*/qmi; do
-    [ -d "$qmi" ] || continue
-    case "$(readlink -f "$qmi/../device")" in
-        */zxic-qmi:1.*)
-            chown "$PKEXEC_UID" "$qmi/add_mux" "$qmi/del_mux" "$qmi/raw_ip"
-            ;;
-    esac
+while :; do
+    while [ ! -r "/sys/bus/usb/devices/$device/idVendor" ] ||
+          [ "$(cat "/sys/bus/usb/devices/$device/idVendor")" != 19d2 ]; do
+        sleep 1
+    done
+    if [ "$(cat "/sys/bus/usb/devices/$device/idProduct")" = 0536 ]; then
+        interface_number=3
+    else
+        interface_number=4
+    fi
+    if [ "$loaded_interface" != "$interface_number" ]; then
+        if [ -n "$loaded_interface" ]; then
+            rmmod zxic_wwan || { sleep 5; continue; }
+            loaded_interface=
+        fi
+        insmod "$project/kernel/zxic_wwan.ko" data_port=1 interface_number="$interface_number" || { sleep 5; continue; }
+        loaded_interface=$interface_number
+    fi
+    status=0
+    run_worker "$@" || status=$?
+    echo "桥接进程已退出（$status）；等待设备后重试。" >&2
+    sleep 5
 done
-echo "实验 QMI 端口: $port；按 Ctrl+C 停止并清理。"
-wait "$worker"
