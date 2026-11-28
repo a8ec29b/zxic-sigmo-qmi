@@ -97,3 +97,5 @@ WDS 配置查询将 `CGDCONT?` 中的 CID 和当前 APN、PDP 类型映射为只
 One NZ 测试卡的 USIM AID 带有额外字节，鉴权时固定使用 AID 前缀会导致应用选择失败。现从 EF.DIR 取得唯一 USIM 的完整 AID 后执行 AKA；已在 eSTK.me + One NZ 上通过 EAP-AKA 和 Wi-Fi Calling IMS 注册，收到 REGISTER 200 OK。尚未验证通话和短信。
 
 One NZ 当前只读状态为自动选网、正在搜索、未分组附着；`CESQ` 返回 CME 6010。此时不能据此判断具体信号测量或把 APN 作为未驻网的确定原因。当前 Wi-Fi Calling 使用主机系统网络，通话和短信实测暂缓。
+
+One NZ 测试期间在第二 AT 接口执行只读网络扫描，设备返回多个 460 网码及 LTE 制式；扫描条目只能反映设备报告的可见状态，不能证明该 SIM 获准漫游注册。当前 `CGDCONT?` 中默认 PDP 的 APN 仍为 `web`，设备只读自动 APN 数据库则有 53001 的 Vodafone NZ 条目；两者是不同配置来源，不能仅凭这些信息判定实际驻网失败原因，也没有改写设备配置。
