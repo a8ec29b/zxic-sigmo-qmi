@@ -59,6 +59,7 @@ class UIM:
         self.event_clients = {}
         self.event_snapshot = None
         self.event_iccid = b''
+        self.event_pin = None
         self.next_event_poll = 0
         self.on_card_change = None
         self.auth_db = sqlite3.connect(auth_database)
@@ -78,6 +79,7 @@ class UIM:
         if not self.event_clients:
             self.event_snapshot = None
             self.event_iccid = b''
+            self.event_pin = None
         return []
 
     def release(self, client):
@@ -85,6 +87,7 @@ class UIM:
         if not self.event_clients:
             self.event_snapshot = None
             self.event_iccid = b''
+            self.event_pin = None
 
     def poll_events(self, now=None):
         now = time.monotonic() if now is None else now
@@ -101,10 +104,16 @@ class UIM:
                         raise RuntimeError('cannot read ICCID for card monitoring')
                 snapshot = (state, iccid)
                 old = self.event_snapshot
-                if old is None or old == snapshot:
+                pin = self.pin_status(state) if state is not None else None
+                if pin and not pin[1]:
+                    pin = None
+                pin_changed = pin is not None and pin != self.event_pin
+                if old is None or (old == snapshot and not pin_changed):
                     self.event_snapshot = snapshot
                     if iccid:
                         self.event_iccid = iccid
+                    if pin is not None:
+                        self.event_pin = pin
                     return []
                 mask = 0
                 for value in self.event_clients.values():
@@ -117,8 +126,13 @@ class UIM:
                     self.channels.clear()
                     self.euicc_channels.clear()
                     self.event_iccid = b''
+                    self.event_pin = None
                 elif iccid:
                     self.event_iccid = iccid
+                if pin is not None:
+                    self.event_pin = pin
+                else:
+                    self.event_pin = None
                 if card_changed and self.on_card_change:
                     self.on_card_change()
                 self.event_snapshot = snapshot

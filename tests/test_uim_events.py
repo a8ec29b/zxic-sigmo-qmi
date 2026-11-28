@@ -13,12 +13,16 @@ class TestUIM(UIM):
         super().__init__(FakeAT())
         self.state = 7
         self.iccid = b'1234567890'
+        self.pin = b'\x00' * 7
 
     def pin_state(self):
         return self.state
 
     def crsm(self, *args):
         return b'\x90\x00', self.iccid
+
+    def pin_status(self, state):
+        return self.pin
 
     def card_status(self):
         return [(0x10, b'card' + bytes([self.state or 0]))]
@@ -89,6 +93,23 @@ class UIMEventsTest(unittest.TestCase):
             uim.state = 7
             uim.poll_events(20)
             self.assertIsNone(cat.cached_menu)
+        finally:
+            uim.shutdown()
+
+    def test_pin_protection_and_retries_trigger_card_event(self):
+        uim = TestUIM()
+        try:
+            uim.pin = bytes((0, 3, 3, 10, 0, 0, 0))
+            uim.register_events(7, {1: struct.pack('<I', 0x11)})
+            self.assertEqual(uim.poll_events(0), [])
+            uim.pin = bytes((0, 2, 3, 10, 0, 0, 0))
+            frames = uim.poll_events(10)
+            self.assertEqual([struct.unpack_from('<H', frame, 9)[0] for frame in frames], [0x32])
+            uim.pin = b'\x00' * 7
+            self.assertEqual(uim.poll_events(20), [])
+            uim.pin = bytes((0, 2, 2, 10, 0, 0, 0))
+            frames = uim.poll_events(30)
+            self.assertEqual([struct.unpack_from('<H', frame, 9)[0] for frame in frames], [0x32])
         finally:
             uim.shutdown()
 
