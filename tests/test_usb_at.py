@@ -69,6 +69,7 @@ class ATRTest(unittest.TestCase):
     def test_get_atr_queries_current_value_and_discards_old_value(self):
         at = object.__new__(USBAT)
         at.lock, at.lines, at.atr, at.stk_event = threading.Lock(), b'', b'old', None
+        at.atr_supported = True
         at.sms_event, at.sms_pending = None, False
 
         def query(command):
@@ -101,6 +102,38 @@ class ATRTest(unittest.TestCase):
             at.start_atr_notifications()
         self.assertEqual(commands, ['AT+ZCARDATR?', 'AT+ZCARDATR=1', 'AT+ZCARDATR?'])
         self.assertEqual(at.atr, bytes.fromhex('3B80812F82AC'))
+        thread.return_value.start.assert_called_once()
+
+    def test_unsupported_atr_does_not_disable_notification_monitor(self):
+        at = object.__new__(USBAT)
+        at.atr_supported, at.atr_mode, at.lock = True, None, threading.Lock()
+        at.at = lambda command: (_ for _ in ()).throw(ATCommandError('ERROR'))
+        with patch('zxic_qmi.usb_at.threading.Thread') as thread, self.assertLogs(level='WARNING'):
+            at.start_atr_notifications()
+        self.assertFalse(at.atr_supported)
+        self.assertIsNone(at.get_atr())
+        thread.return_value.start.assert_called_once()
+
+    def test_atr_transport_failure_is_not_ignored(self):
+        at = object.__new__(USBAT)
+        at.at = lambda command: (_ for _ in ()).throw(RuntimeError('USB timeout'))
+        with patch('zxic_qmi.usb_at.threading.Thread') as thread:
+            with self.assertRaisesRegex(RuntimeError, 'USB timeout'):
+                at.start_atr_notifications()
+        thread.assert_not_called()
+
+    def test_unsupported_atr_notification_still_allows_query(self):
+        at = object.__new__(USBAT)
+        at.atr_supported, at.atr_mode, at.atr = True, None, None
+        def command(value):
+            if value == 'AT+ZCARDATR?':
+                return '+ZCARDATR: 0\r\nOK\r\n'
+            raise ATCommandError('ERROR')
+        at.at = command
+        with patch('zxic_qmi.usb_at.threading.Thread') as thread, self.assertLogs(level='WARNING'):
+            at.start_atr_notifications()
+        self.assertTrue(at.atr_supported)
+        self.assertIsNone(at.atr_mode)
         thread.return_value.start.assert_called_once()
 
     def test_sms_notifications_survive_split_usb_reads(self):

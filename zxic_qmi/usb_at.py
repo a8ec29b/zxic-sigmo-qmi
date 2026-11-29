@@ -1,4 +1,4 @@
-import ctypes as c, json, pathlib, re, subprocess, threading, time
+import ctypes as c, json, logging, pathlib, re, subprocess, threading, time
 
 usb = c.CDLL('libusb-1.0.so.0')
 ptr = c.c_void_p
@@ -21,7 +21,7 @@ class ATCommandError(RuntimeError):
 class USBAT:
     def __init__(self, device):
         self.path=pathlib.Path('/sys/bus/usb/devices')/device; self.ctx=ptr(); self.handle=ptr(); self.channel=0; self.lock=threading.Lock(); self.port=3 if (self.path/'idProduct').read_text().strip() == '0536' else 4
-        self.atr=None; self.lines=b''; self.atr_mode=None; self.monitor_stop=threading.Event(); self.monitor=None; self.monitor_error=None; self.stk_event=None; self.sms_event=None; self.sms_pending=False; self.ussd_event=None
+        self.atr=None; self.lines=b''; self.atr_mode=None; self.atr_supported=True; self.monitor_stop=threading.Event(); self.monitor=None; self.monitor_error=None; self.stk_event=None; self.sms_event=None; self.sms_pending=False; self.ussd_event=None
     def __enter__(self):
         if usb.libusb_init(c.byref(self.ctx)) != 0: raise RuntimeError('无法初始化 USB')
         bus=int((self.path/'busnum').read_text()); address=int((self.path/'devnum').read_text())
@@ -82,13 +82,23 @@ class USBAT:
                     self.atr=atr
                     print('已读取 SIM ATR。',flush=True)
     def start_atr_notifications(self):
-        response=self.at('AT+ZCARDATR?')
-        match=re.search(r'\+ZCARDATR:\s*([01])',response)
-        if not match: raise RuntimeError('invalid ZCARDATR response')
-        self.atr_mode=int(match.group(1))
-        if self.atr_mode == 0:
-            self.at('AT+ZCARDATR=1')
-            if not self.atr: self.at('AT+ZCARDATR?')
+        try:
+            response=self.at('AT+ZCARDATR?')
+        except ATCommandError:
+            self.atr_supported=False
+            logging.warning('设备拒绝 ATR 查询；SIM ATR 将不可用')
+        else:
+            match=re.search(r'\+ZCARDATR:\s*([01])',response)
+            if not match: raise RuntimeError('invalid ZCARDATR response')
+            self.atr_mode=int(match.group(1))
+            if self.atr_mode == 0:
+                try:
+                    self.at('AT+ZCARDATR=1')
+                except ATCommandError:
+                    self.atr_mode=None
+                    logging.warning('设备拒绝 ATR 通知；继续按需查询 ATR')
+                else:
+                    if not self.atr: self.at('AT+ZCARDATR?')
         self.monitor=threading.Thread(target=self._monitor_atr,daemon=True)
         self.monitor.start()
     def _monitor_atr(self):
@@ -106,6 +116,8 @@ class USBAT:
             return self._at(command,timeout)
     def get_atr(self):
         with self.lock:
+            if not self.atr_supported:
+                return None
             self.atr=None
             self._at('AT+ZCARDATR?')
             return self.atr
