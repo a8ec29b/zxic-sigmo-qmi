@@ -51,6 +51,63 @@ class FakeAT:
 
 
 class UIMTest(unittest.TestCase):
+    def test_write_record_uses_selected_usim_channel_once(self):
+        class WriteAT(FakeAT):
+            def at(self, command):
+                self.commands.append(command)
+                apdu = bytes.fromhex(command.split(',')[1])
+                if apdu == bytes.fromhex('0070000001'):
+                    result = '019000'
+                elif apdu[1] == 0xDC:
+                    result = '6982'
+                else:
+                    result = '9000'
+                return f'+ZSIM: {len(result)},"{result}",0\r\nOK\r\n'
+
+        at = WriteAT()
+        uim = UIM(at)
+        uim.usim_applications = lambda: [bytes.fromhex('A000000087100201')]
+        payload = bytes.fromhex('FF0791683108108300F8FFFF')
+        value = struct.pack('<HH', 1, len(payload)) + payload
+        tlvs = [(1, b'\x00\x00'), (2, bytes.fromhex('406F04003FFF7F')), (3, value)]
+        values = decode_response(translate(request(0x23, tlvs), uim))[2]
+        self.assertEqual(values[0x10], bytes.fromhex('6982'))
+        writes = [cmd for cmd in at.commands if cmd.startswith('AT+ZSIM=') and bytes.fromhex(cmd.split(',')[1])[1] == 0xDC]
+        self.assertEqual(len(writes), 1)
+        self.assertEqual(bytes.fromhex(writes[0].split(',')[1]), bytes.fromhex('01DC01040C') + payload)
+        self.assertFalse(uim.channels)
+        uim.shutdown()
+
+    def test_write_transparent_mf_uses_crsm_and_rejects_malformed_write(self):
+        class WriteAT(FakeAT):
+            def at(self, command):
+                self.commands.append(command)
+                return '+CRSM: 144,0\r\nOK\r\n'
+        at = WriteAT()
+        uim = UIM(at)
+        file_tlv = bytes.fromhex('E22F02003F')
+        tlvs = [(1, b'\x00\x00'), (2, file_tlv), (3, bytes.fromhex('02000300112233'))]
+        values = decode_response(translate(request(0x22, tlvs), uim))[2]
+        self.assertEqual(values[0x10], bytes.fromhex('9000'))
+        self.assertEqual(at.commands, ['AT+CRSM=214,12258,0,2,3,"112233"'])
+        tlvs[-1] = (3, bytes.fromhex('02000400112233'))
+        self.assertEqual(decode_response(translate(request(0x22, tlvs), uim))[2][2], struct.pack('<HH', 1, 1))
+        self.assertEqual(len(at.commands), 1)
+        uim.shutdown()
+
+    def test_write_transport_failure_is_not_retried(self):
+        class WriteAT(FakeAT):
+            def at(self, command):
+                self.commands.append(command)
+                raise RuntimeError('response timeout')
+        at = WriteAT()
+        uim = UIM(at)
+        tlvs = [(1, b'\x00\x00'), (2, bytes.fromhex('E22F02003F')), (3, bytes.fromhex('00000100AA'))]
+        values = decode_response(translate(request(0x22, tlvs), uim))[2]
+        self.assertEqual(values[2], struct.pack('<HH', 1, 3))
+        self.assertEqual(len(at.commands), 1)
+        uim.shutdown()
+
     def test_shutdown_after_transport_failure_skips_channel_io_and_closes_database(self):
         at = FakeAT()
         uim = UIM(at)

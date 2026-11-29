@@ -193,6 +193,8 @@ class UIM:
                 return self.read_transparent(tlvs)
             if message == 0x21:
                 return self.read_record(tlvs)
+            if message in (0x22, 0x23):
+                return self.write_file(message, tlvs)
             if message == 0x24:
                 return self.file_attributes(tlvs)
             if message == 0x34:
@@ -258,8 +260,11 @@ class UIM:
             raise PINError(code) from None
         return []
 
-    def crsm(self, command, file_id, p1, p2, p3):
-        result = self.at.at(f'AT+CRSM={command},{file_id},{p1},{p2},{p3}')
+    def crsm(self, command, file_id, p1, p2, p3, data=None):
+        argument = f'AT+CRSM={command},{file_id},{p1},{p2},{p3}'
+        if data is not None:
+            argument += f',"{data.hex().upper()}"'
+        result = self.at.at(argument)
         match = re.search(r'\+CRSM:\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*"?([0-9a-fA-F]+)"?)?', result)
         if not match:
             raise RuntimeError('invalid CRSM response')
@@ -374,13 +379,13 @@ class UIM:
                 response = self.send({0x10: bytes([channel]), 0x02: struct.pack('<H', len(command)) + command})[0][1][2:]
                 return response[-2:], response[:-2]
 
-            def read(command, current_id, p1, p2, p3):
-                sw, data = apdu(b'\x00\xa4\x00\x04\x02' + current_id.to_bytes(2, 'big'))
+            def read(command, current_id, p1, p2, p3, data=None):
+                sw, selected = apdu(b'\x00\xa4\x00\x04\x02' + current_id.to_bytes(2, 'big'))
                 if sw[0] in (0x61, 0x9F):
-                    sw, data = apdu(bytes([0, 0xC0, 0, 0, sw[1]]))
+                    sw, selected = apdu(bytes([0, 0xC0, 0, 0, sw[1]]))
                 if command == 192 or sw != b'\x90\x00':
-                    return sw, data
-                return apdu(bytes([0, command, p1, p2, p3]))
+                    return sw, selected
+                return apdu(bytes([0, command, p1, p2, p3]) + (data or b''))
 
             yield file_id, read
         finally:
@@ -458,6 +463,30 @@ class UIM:
         encoded = struct.pack('<HHBHH', int.from_bytes(size, 'big'), file_id, kind, record_size, records)
         encoded += b''.join(security) + struct.pack('<H', len(fcp)) + fcp
         return [(0x10, sw), (0x11, encoded)]
+
+    def write_file(self, message, tlvs):
+        if set(tlvs) != {1, 2, 3}:
+            raise Unsupported()
+        value = tlvs[3]
+        if len(value) < 4:
+            raise Malformed()
+        position, length = struct.unpack('<HH', value[:4])
+        data = value[4:]
+        if len(data) != length:
+            raise Malformed()
+        if not 1 <= length <= 255:
+            raise Unsupported()
+        if message == 0x22:
+            if position > 0x7fff or position + length > 0x8000:
+                raise Unsupported()
+            command, p1, p2 = 0xD6, position >> 8, position & 255
+        else:
+            if not 1 <= position <= 255:
+                raise Unsupported()
+            command, p1, p2 = 0xDC, position, 4
+        with self.file_access(tlvs) as (file_id, access):
+            sw, _ = access(command, file_id, p1, p2, length, data)
+        return [(0x10, sw)]
 
     def read_record(self, tlvs):
         if 0x10 in tlvs:
