@@ -13,7 +13,8 @@ def nas_request():
 
 class FakeAT:
     def __init__(self, cereg, cgatt, cops='+COPS: 0\r\nOK'):
-        self.responses = {'AT+CEREG?': cereg, 'AT+CGATT?': cgatt, 'AT+COPS?': cops}
+        self.responses = {'AT+CEREG?': cereg, 'AT+CGATT?': cgatt, 'AT+COPS?': cops,
+                          'AT+CGREG?': '+CGREG: 2,2\r\nOK', 'AT+CREG?': '+CREG: 1,2\r\nOK'}
 
     def at(self, command):
         return self.responses[command]
@@ -71,8 +72,35 @@ class NASTest(unittest.TestCase):
     def test_searching_does_not_report_lte_service(self):
         at = FakeAT('+CEREG: 2,2\r\nOK', '+CGATT: 0\r\nOK')
         values = decode_response(translate(nas_request(), None, nas=NAS(at)))[2]
-        self.assertEqual(values[1], bytes([2, 0, 2, 0, 0]))
+        self.assertEqual(values[1], bytes([2, 2, 2, 0, 0]))
         self.assertNotIn(0x10, values)
+
+    def test_umts_packet_registration_when_eps_is_searching(self):
+        at = FakeAT('+CEREG: 2,2\r\nOK', '+CGATT: 1\r\nOK', '+COPS: 0,2,"53001",2\r\nOK')
+        at.responses['AT+CGREG?'] = '+CGREG: 2,5,"1234","02345678",2\r\nOK'
+        at.responses['AT+CREG?'] = '+CREG: 1,5\r\nOK'
+        values = dict(NAS(at).request(0x24, {}))
+        self.assertEqual(values[1], bytes([1, 1, 1, 2, 1, 5]))
+        self.assertEqual(values[0x10], b'\x00')
+        self.assertEqual(values[0x1C], struct.pack('<H', 0x1234))
+        self.assertEqual(values[0x1D], struct.pack('<I', 0x02345678))
+        self.assertNotIn(0x24, values)
+
+    def test_circuit_registration_uses_operator_radio_when_not_reported_by_creg(self):
+        at = FakeAT('+CEREG: 2,2\r\nOK', '+CGATT: 0\r\nOK', '+COPS: 0,2,"53001",0\r\nOK')
+        at.responses['AT+CREG?'] = '+CREG: 1,1\r\nOK'
+        values = dict(NAS(at).request(0x24, {}))
+        self.assertEqual(values[1], bytes([1, 1, 2, 2, 1, 4]))
+        self.assertNotIn(0x1C, values)
+
+    def test_unavailable_legacy_registration_keeps_eps_state(self):
+        class EPSOnly(FakeAT):
+            def at(self, command):
+                if command in ('AT+CREG?', 'AT+CGREG?'):
+                    raise RuntimeError('unsupported')
+                return super().at(command)
+        at = EPSOnly('+CEREG: 2,2\r\nOK', '+CGATT: 0\r\nOK')
+        self.assertEqual(dict(NAS(at).request(0x24, {}))[1], bytes([2, 0, 2, 0, 0]))
 
     def test_registration_ignores_unsolicited_single_field_line(self):
         at = FakeAT('+CEREG: 2\r\n+CEREG: 2,5,"1234","1234567",7\r\nOK',

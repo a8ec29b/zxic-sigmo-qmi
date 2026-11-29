@@ -6,6 +6,13 @@ import struct
 from .uim import Unsupported
 
 
+def _registration(response, prefix):
+    match = re.search(r'(?m)^\s*\+' + prefix + r':\s*(\d+\s*,\s*\d+(?:\s*,[^\r\n]*)?)\s*$', response)
+    if not match:
+        raise RuntimeError(f'missing {prefix} registration response')
+    return next(csv.reader([match.group(1)], skipinitialspace=True))
+
+
 class NAS:
     def __init__(self, at):
         self.at = at
@@ -80,13 +87,26 @@ class NAS:
             return []
         if message != 0x24:
             raise Unsupported()
-        registration = self.at.at('AT+CEREG?')
-        match = re.search(r'(?m)^\s*\+CEREG:\s*(\d+\s*,\s*\d+(?:\s*,[^\r\n]*)?)\s*$', registration)
-        if not match:
-            raise RuntimeError('missing EPS registration response')
-        fields = next(csv.reader([match.group(1)], skipinitialspace=True))
+        fields = _registration(self.at.at('AT+CEREG?'), 'CEREG')
         if len(fields) < 2:
             raise RuntimeError('invalid EPS registration response')
+        source = 'CEREG'
+        cs = 0
+        if fields[1].strip() not in ('1', '5'):
+            registrations = {}
+            for domain in ('CGREG', 'CREG'):
+                try:
+                    registrations[domain] = _registration(self.at.at(f'AT+{domain}?'), domain)
+                except RuntimeError:
+                    continue
+            circuit = registrations.get('CREG')
+            if circuit:
+                cs = {'0': 2, '1': 1, '2': 2, '3': 2, '5': 1}.get(circuit[1].strip(), 0)
+            for domain in ('CGREG', 'CREG'):
+                candidate = registrations.get(domain)
+                if candidate and candidate[1].strip() in ('1', '5'):
+                    fields, source = candidate, domain
+                    break
         state = int(fields[1])
         qmi_state = {0: 0, 1: 1, 2: 2, 3: 3, 4: 4, 5: 1}.get(state)
         if qmi_state is None:
@@ -96,17 +116,28 @@ class NAS:
         if not match:
             raise RuntimeError('missing packet attachment response')
         ps = 1 if match.group(1) == '1' else 2
-        radios = [8] if len(fields) > 4 and fields[4].strip() == '7' else []
-        values = [(1, bytes([qmi_state, 0, ps, 2 if state in (1, 5) else 0, len(radios), *radios]))]
+        rat = fields[4].strip() if len(fields) > 4 else ''
+        radios = []
+        operator = ''
         if state in (1, 5):
-            values.append((0x10, bytes([0 if state == 5 else 1])))
-            if len(fields) > 3 and fields[2] and fields[3]:
-                values.append((0x24, struct.pack('<H', int(fields[2], 16))))
-                values.append((0x1D, struct.pack('<I', int(fields[3], 16))))
             try:
                 operator = self.at.at('AT+COPS?')
             except RuntimeError:
-                operator = ''
+                pass
+            if not rat:
+                match = re.search(r'(?m)^\s*\+COPS:\s*([^\r\n]+)', operator)
+                if match:
+                    cops = next(csv.reader([match.group(1)], skipinitialspace=True))
+                    rat = cops[3].strip() if len(cops) > 3 else ''
+        radio = {'0': 4, '1': 4, '3': 4, '2': 5, '4': 5, '5': 5, '6': 5, '7': 8}.get(rat)
+        if radio is not None:
+            radios.append(radio)
+        values = [(1, bytes([qmi_state, cs, ps, 2 if state in (1, 5) else 0, len(radios), *radios]))]
+        if state in (1, 5):
+            values.append((0x10, bytes([0 if state == 5 else 1])))
+            if len(fields) > 3 and fields[2] and fields[3]:
+                values.append((0x24 if source == 'CEREG' else 0x1C, struct.pack('<H', int(fields[2], 16))))
+                values.append((0x1D, struct.pack('<I', int(fields[3], 16))))
             match = re.search(r'\+COPS:\s*\d+\s*,\s*2\s*,\s*"(\d{5,6})"', operator)
             if match:
                 code = match.group(1)
