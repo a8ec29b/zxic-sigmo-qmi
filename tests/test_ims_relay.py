@@ -7,6 +7,26 @@ from zxic_qmi.ims_relay import IMSRelay
 
 
 class IMSRelayTests(unittest.TestCase):
+    def test_pump_counts_forwarded_packets_per_session(self):
+        relay = IMSRelay(MagicMock(), 'serial', '192.0.2.1', '192.0.2.2', 1234)
+        relay.local = ipaddress.IPv6Interface('2001:db8::1/64')
+        relay.remote = MagicMock()
+        relay.remote.poll.return_value = None
+        relay.udp = MagicMock()
+        relay.fd, relay.mux = 10, 2
+        traffic = iter(((60, 0), (0, 80), (0, 0)))
+
+        def forward(*_args):
+            result = next(traffic)
+            if result == (0, 0):
+                relay.stop_event.set()
+            return result
+
+        with patch('zxic_qmi.ims_relay.forward_once', side_effect=forward), \
+                patch('zxic_qmi.ims_relay.os.close'):
+            relay._pump()
+        self.assertEqual(relay.statistics, (1, 1, 60, 80))
+
     def test_data_open_failure_stops_handshaken_device_relay(self):
         address = ipaddress.IPv6Interface('2001:db8::1/64')
         remote = MagicMock()

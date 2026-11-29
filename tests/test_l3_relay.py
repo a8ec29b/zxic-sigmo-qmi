@@ -21,14 +21,14 @@ class L3RelayTest(unittest.TestCase):
         incoming = b'\x60\0\0\0\0\x03\x11\x40' + remote.packed + local.packed + b'abc'
         frame = lambda mux, packet: bytes((0, mux)) + len(packet).to_bytes(2, 'big') + packet
         kernel.send(frame(1, outgoing))
-        forward_once(data.fileno(), udp, local, 0.1, mux=2)
+        self.assertEqual(forward_once(data.fileno(), udp, local, 0.1, mux=2), (0, 0))
         with self.assertRaises(TimeoutError):
             device.recv(1500)
         kernel.send(frame(2, outgoing))
-        forward_once(data.fileno(), udp, local, 0.1, mux=2)
+        self.assertEqual(forward_once(data.fileno(), udp, local, 0.1, mux=2), (len(outgoing), 0))
         self.assertEqual(device.recv(1500), outgoing)
         device.send(incoming)
-        forward_once(data.fileno(), udp, local, 0.1, mux=2)
+        self.assertEqual(forward_once(data.fileno(), udp, local, 0.1, mux=2), (0, len(incoming)))
         self.assertEqual(kernel.recv(1500), frame(2, incoming))
 
     def test_handshake_retries_while_listener_starts(self):

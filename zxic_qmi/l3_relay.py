@@ -17,6 +17,7 @@ def matches_ipv6(packet, address, outgoing):
 
 
 def forward_once(data_fd, udp, address, timeout=None, on_ack=None, mux=None):
+    sent = received = 0
     readable, _, _ = select.select([data_fd, udp], [], [], timeout)
     if data_fd in readable:
         packet = os.read(data_fd, 1500)
@@ -30,14 +31,17 @@ def forward_once(data_fd, udp, address, timeout=None, on_ack=None, mux=None):
                 packet = packet[4:len(packet) - padding if padding else None]
         if matches_ipv6(packet, address, True):
             udp.send(packet)
+            sent = len(packet)
     if udp in readable:
         packet = udp.recv(1500)
         if on_ack and packet == b'ZXIC1' + address.packed:
             on_ack()
         elif matches_ipv6(packet, address, False):
+            received = len(packet)
             if mux is not None:
                 packet = bytes((0, mux)) + len(packet).to_bytes(2, 'big') + packet
             os.write(data_fd, packet)
+    return sent, received
 
 
 def handshake(udp, address, timeout=5):

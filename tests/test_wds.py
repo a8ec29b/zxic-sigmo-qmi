@@ -28,6 +28,21 @@ class AT:
 
 
 class WDSTest(unittest.TestCase):
+    def test_packet_statistics_are_scoped_to_live_session_and_requested_fields(self):
+        class Relay:
+            running = True
+            statistics = (5, 7, 1000, 2000)
+
+        wds = WDS(AT())
+        wds.sessions[7] = (42, Relay(), None, None)
+        values = dict(wds.request(7, 0x24, {1: struct.pack('<I', 0x3ff)}))
+        self.assertEqual(values, {0x10: struct.pack('<I', 5), 0x11: struct.pack('<I', 7),
+                                  0x19: struct.pack('<Q', 1000), 0x1a: struct.pack('<Q', 2000)})
+        self.assertEqual(dict(wds.request(7, 0x24, {1: struct.pack('<I', 0x40)})),
+                         {0x19: struct.pack('<Q', 1000)})
+        with self.assertRaises(RuntimeError):
+            wds.request(8, 0x24, {1: struct.pack('<I', 0x3ff)})
+
     def test_pdp_loss_emits_one_disconnect_indication(self):
         class ActivityAT:
             response = '+CGACT: 2,1\r\nOK'

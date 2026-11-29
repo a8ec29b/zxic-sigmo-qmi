@@ -23,6 +23,7 @@ class IMSRelay:
         self.data = data
         self.running = False
         self.error = None
+        self.statistics = (0, 0, 0, 0)
         self.stop_event = threading.Event()
 
     def start(self, mux):
@@ -80,8 +81,11 @@ class IMSRelay:
             while not self.stop_event.is_set():
                 if self.remote.poll() is not None:
                     raise RuntimeError('device IMS relay exited')
-                forward_once(self.fd, self.udp, self.local.ip, min(heartbeat.timeout(), 0.2),
-                             heartbeat.ack, self.mux)
+                sent, received = forward_once(self.fd, self.udp, self.local.ip,
+                                              min(heartbeat.timeout(), 0.2), heartbeat.ack, self.mux)
+                tx_packets, rx_packets, tx_bytes, rx_bytes = self.statistics
+                self.statistics = (tx_packets + bool(sent), rx_packets + bool(received),
+                                   tx_bytes + sent, rx_bytes + received)
         except (OSError, TimeoutError, RuntimeError) as error:
             self.error = error
             logging.warning('IMS relay stopped: %s', error)

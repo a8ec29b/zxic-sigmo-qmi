@@ -121,6 +121,21 @@ class WDS:
         if message == 0x22:
             session = self.sessions.get(client)
             return [(1, b'\x02' if session and session[1].running else b'\x01')]
+        if message == 0x24:
+            value = tlvs[1]
+            if len(value) != 4:
+                raise Malformed()
+            if set(tlvs) != {1}:
+                raise Unsupported()
+            mask = int.from_bytes(value, 'little')
+            if mask & ~0x3ff:
+                raise Unsupported()
+            _handle, relay, _context, _address = self.live_session(client)
+            counters = relay.statistics
+            fields = ((0, 0x10, '<I', counters[0] & 0xffffffff),
+                      (1, 0x11, '<I', counters[1] & 0xffffffff),
+                      (6, 0x19, '<Q', counters[2]), (7, 0x1a, '<Q', counters[3]))
+            return [(tag, struct.pack(fmt, count)) for bit, tag, fmt, count in fields if mask & (1 << bit)]
         if message == 0x2D:
             _handle, relay, context, address = self.live_session(client)
             if context.cid not in active_context_ids(self.at.at('AT+CGACT?')):
