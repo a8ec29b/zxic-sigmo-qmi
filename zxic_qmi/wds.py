@@ -120,7 +120,22 @@ class WDS:
             return []
         if message == 0x22:
             session = self.sessions.get(client)
-            return [(1, b'\x02' if session and session[1].running else b'\x01')]
+            connected = bool(session and session[1].running)
+            values = [(1, b'\x02' if connected else b'\x01')]
+            if set(tlvs) - {0x10}:
+                raise Unsupported()
+            mask = tlvs.get(0x10, b'\0\0\0\0')
+            if len(mask) != 4:
+                raise Malformed()
+            mask = int.from_bytes(mask, 'little')
+            if connected and mask:
+                runtime = dict(self.request(client, 0x2D, {}))
+                fields = ((15, 0x2B, 0x10), (8, 0x25, 0x12),
+                          (9, 0x26, 0x15), (4, 0x27, 0x18),
+                          (4, 0x28, 0x19), (13, 0x29, 0x1A))
+                values.extend((target, runtime[source]) for bit, source, target in fields
+                              if mask & (1 << bit) and source in runtime)
+            return values
         if message == 0x24:
             value = tlvs[1]
             if len(value) != 4:

@@ -183,3 +183,5 @@ NAS Signal Info 订阅（0x19）和 Serving System 订阅按客户端独立维�
 WDS Get Runtime Settings 每次重新查询 `CGACT` 和该 CID 的 `CGCONTRDP`，只在承载编号、APN 和 IPv6 接口标识与已启动的转发会话匹配时返回当前 DNS、P-CSCF 等参数；CID 未出现在活动状态列表时报告状态未知。参数变化和双栈匹配已通过模拟测试，尚待活动 IMS PDP 的实机验证。
 
 2026-11-30 检查实际运行的 Sigmo 二进制（dev-2e94821b）符号，发现它包含 `qmiSession.UpdateMSISDN` 和 `qcom.Client.WriteRecord`，同时也包含 AT 的 CRSM/CSIM 实现。此前根据另一版本源码推断编辑必需独立 AT 端口的结论不适用于这一运行版本。测试前通过独立 AT 接口只读保存当前 EF.MSISDN 第 1 条的完整 32 字节记录；通过 Sigmo MCP 以当前号码调用更新返回成功，再读记录与原内容完全一致。因为号码未改变，不能判断应用是否执行了卡写入，也不能据此验证 QMI Write Record；不同号码的写入和恢复仍需实际验证。
+
+WDS Get Packet Service Status 在客户端请求相应配置时，也会返回已验证活动 IMS 会话的 IPv6 地址、虚拟网关、DNS、MTU 和 IP 家族；使用与 Get Runtime Settings 相同的实时承载匹配，未连接时只返回断开状态。字段映射和承载失效处理已做模拟测试，尚未在活动 IMS PDP 上实测。

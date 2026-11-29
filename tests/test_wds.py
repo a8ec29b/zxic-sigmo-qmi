@@ -123,7 +123,7 @@ class WDSTest(unittest.TestCase):
                 if command == 'AT+CGACT?':
                     return '+CGACT: 2,1\r\nOK'
                 if command == 'AT+CGCONTRDP=2':
-                    return '+CGCONTRDP: 2,6,"ims","fe80::1",,,,"2001:db8::3"\r\nOK'
+                    return '+CGCONTRDP: 2,6,"ims","fe80::1",,"2001:db8::53",,"2001:db8::3"\r\nOK'
                 return super().at(command)
 
         context, = runtime_contexts('+CGCONTRDP: 2,6,"ims","fe80::1",,,,"2001:db8::2"')
@@ -151,11 +151,19 @@ class WDSTest(unittest.TestCase):
         self.assertEqual(values[0x2B], b'\x06')
         self.assertEqual(values[0x2e], b'\x01' + ipaddress.IPv6Address('2001:db8::3').packed)
         self.assertEqual(dict(wds.request(1, 0x22, {}))[1], b'\x02')
+        mask = (1 << 4) | (1 << 8) | (1 << 9) | (1 << 13) | (1 << 15)
+        status = dict(wds.request(1, 0x22, {0x10: struct.pack('<I', mask)}))
+        self.assertEqual(status, {1: b'\x02', 0x10: b'\x06',
+                                  0x12: values[0x25], 0x15: values[0x26],
+                                  0x18: values[0x27], 0x1A: values[0x29]})
+        with self.assertRaises(Malformed):
+            wds.request(1, 0x22, {0x10: b'\x01'})
         with self.assertRaises(Malformed):
             wds.request(1, 0x21, {1: struct.pack('<I', 2)})
         wds.request(1, 0x21, {1: started[1]})
         self.assertTrue(relay.closed)
         self.assertEqual(dict(wds.request(1, 0x22, {}))[1], b'\x01')
+        self.assertEqual(dict(wds.request(1, 0x22, {0x10: struct.pack('<I', mask)})), {1: b'\x01'})
 
     def test_runtime_rejects_changed_or_missing_ims_context(self):
         class RuntimeAT:
@@ -171,6 +179,8 @@ class WDSTest(unittest.TestCase):
         wds.sessions[1] = (1, Relay(), context, ipaddress.IPv6Interface('2001:db8::1/64'))
         with self.assertRaisesRegex(RuntimeError, 'no longer matches'):
             wds.request(1, 0x2D, {})
+        with self.assertRaisesRegex(RuntimeError, 'no longer matches'):
+            wds.request(1, 0x22, {0x10: struct.pack('<I', 1 << 8)})
         at.runtime = ('+CGCONTRDP: 2,6,"ims","10.1.2.3"\r\n'
                       '+CGCONTRDP: 2,6,"ims","fe80::1"\r\nOK')
         self.assertEqual(dict(wds.request(1, 0x2D, {}))[0x25], ipaddress.IPv6Address('2001:db8::1').packed + b'\x40')
