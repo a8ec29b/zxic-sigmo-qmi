@@ -5,7 +5,7 @@ import logging
 import ipaddress
 import time
 
-from .pdp import active_context_ids, context_definitions, qmi_runtime_tlvs
+from .pdp import active_context_ids, context_activity, context_definitions, qmi_runtime_tlvs
 from .uim import Malformed, Unsupported
 
 
@@ -34,20 +34,20 @@ class WDS:
         if not self.sessions or now < self.next_status_poll:
             return []
         self.next_status_poll = now + 5
-        active = None
+        activity = {}
         if any(session[1].running for session in self.sessions.values()):
             try:
                 response = self.at.at('AT+CGACT?')
                 if '+CGACT:' not in response:
                     raise RuntimeError('missing PDP activity response')
-                active = active_context_ids(response)
+                activity = context_activity(response)
             except (RuntimeError, ValueError) as error:
                 logging.warning('cannot poll WDS PDP status: %s', error)
         indications = []
         for client, session in self.sessions.items():
             if client in self.disconnected:
                 continue
-            if session[1].running and (active is None or session[2].cid in active):
+            if session[1].running and activity.get(session[2].cid) is not False:
                 continue
             session[1].close()
             self.disconnected.add(client)

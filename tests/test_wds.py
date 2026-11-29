@@ -64,11 +64,14 @@ class WDSTest(unittest.TestCase):
         at.response = 'OK'
         self.assertEqual(wds.poll_events(5), [])
         self.assertTrue(relay.running)
+        at.response = '+CGACT: 1,1\r\nOK'
+        self.assertEqual(wds.poll_events(10), [])
+        self.assertTrue(relay.running)
         at.response = '+CGACT: 2,0\r\nOK'
-        indication, = wds.poll_events(10)
+        indication, = wds.poll_events(15)
         self.assertEqual(indication, bytes.fromhex('011100800107040000220005000102000100'))
         self.assertFalse(relay.running)
-        self.assertEqual(wds.poll_events(15), [])
+        self.assertEqual(wds.poll_events(20), [])
         self.assertEqual(dict(wds.request(7, 0x22, {}))[1], b'\x01')
 
     def test_relay_exit_emits_disconnect_without_at_query(self):

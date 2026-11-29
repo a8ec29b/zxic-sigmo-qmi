@@ -41,8 +41,8 @@ def context_definitions(response):
     return definitions
 
 
-def active_context_ids(response):
-    active = set()
+def context_activity(response):
+    states = {}
     for line in response.splitlines():
         if not line.strip().startswith('+CGACT:'):
             continue
@@ -52,9 +52,12 @@ def active_context_ids(response):
         cid, status = map(int, fields)
         if not 1 <= cid <= 255 or status not in (0, 1):
             raise ValueError('invalid PDP activity state')
-        if status:
-            active.add(cid)
-    return active
+        states[cid] = bool(status)
+    return states
+
+
+def active_context_ids(response):
+    return {cid for cid, active in context_activity(response).items() if active}
 
 
 def active_runtime_contexts(at, apn):
