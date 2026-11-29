@@ -61,6 +61,27 @@ class NASTest(unittest.TestCase):
                 return '+CSQ: 144,99,17\r\nOK\r\n'
         self.assertEqual(NAS(VendorSignal()).request(0x4F, {}), [])
 
+    def test_standard_gsm_signal_is_returned_as_signed_rssi(self):
+        for strength, expected in ((0, -113), (15, -83), (31, -51)):
+            with self.subTest(strength=strength):
+                at = FakeAT('', '', '+COPS: 0,2,"53001",0\r\nOK')
+                at.responses['AT+CSQ'] = f'+CSQ: {strength},99\r\nOK'
+                self.assertEqual(dict(NAS(at).request(0x4F, {}))[0x12], struct.pack('<b', expected))
+
+    def test_standard_csq_is_not_reported_as_gsm_on_lte_or_unknown_rat(self):
+        for cops in ('+COPS: 0,2,"53001",7\r\nOK', '+COPS: 0\r\nOK'):
+            at = FakeAT('', '', cops)
+            at.responses['AT+CSQ'] = '+CSQ: 15,99\r\nOK'
+            self.assertEqual(NAS(at).request(0x4F, {}), [])
+
+    def test_signal_query_survives_unavailable_radio_technology(self):
+        class UnavailableRAT:
+            def at(self, command):
+                if command == 'AT+CSQ':
+                    return '+CSQ: 15,99\r\nOK'
+                raise RuntimeError('operator unavailable')
+        self.assertEqual(NAS(UnavailableRAT()).request(0x4F, {}), [])
+
     def test_roaming_registered_lte(self):
         at = FakeAT('+CEREG: 2,5,"1234","1234567",7\r\nOK', '+CGATT: 1\r\nOK')
         values = decode_response(translate(nas_request(), None, nas=NAS(at)))[2]

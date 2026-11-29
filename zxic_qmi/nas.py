@@ -81,9 +81,18 @@ class NAS:
             match = re.search(r'\+CSQ:\s*(\d+)\s*,', signal)
             if not match:
                 raise RuntimeError('missing signal response')
-            # CSQ does not supply the complete LTE tuple required by QMI.
-            # An empty response keeps the status watcher alive without
-            # inventing the unavailable measurements.
+            strength = int(match.group(1))
+            if 0 <= strength <= 31:
+                try:
+                    operator = self.at.at('AT+COPS?')
+                except RuntimeError:
+                    return []
+                match = re.search(r'(?m)^\s*\+COPS:\s*([^\r\n]+)', operator)
+                if match:
+                    fields = next(csv.reader([match.group(1)], skipinitialspace=True))
+                    if len(fields) > 3 and fields[3].strip() in ('0', '1', '3'):
+                        return [(0x12, struct.pack('<b', -113 + 2 * strength))]
+            # The LTE and WCDMA aggregates require measurements CSQ lacks.
             return []
         if message != 0x24:
             raise Unsupported()
