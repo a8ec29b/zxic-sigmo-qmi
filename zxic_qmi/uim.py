@@ -149,11 +149,12 @@ class UIM:
                 indications.append(struct.pack('<BHBBB', 1, len(body) + 5, 0x80, 0x0b, client) + body)
         return indications
 
-    def shutdown(self):
+    def shutdown(self, close_channels=True):
         try:
-            with self.lock:
-                for channel in list(self.channels):
-                    self.close({0x11: bytes([channel])})
+            if close_channels:
+                with self.lock:
+                    for channel in list(self.channels):
+                        self.close({0x11: bytes([channel])})
         finally:
             self.auth_db.close()
 

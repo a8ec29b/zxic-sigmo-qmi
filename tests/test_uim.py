@@ -3,6 +3,7 @@ import unittest
 import hashlib
 import tempfile
 import os
+import sqlite3
 from contextlib import redirect_stdout
 from io import StringIO
 
@@ -50,6 +51,22 @@ class FakeAT:
 
 
 class UIMTest(unittest.TestCase):
+    def test_shutdown_after_transport_failure_skips_channel_io_and_closes_database(self):
+        at = FakeAT()
+        uim = UIM(at)
+        uim.channels.update((1, 2))
+        uim.shutdown(close_channels=False)
+        self.assertEqual(at.commands, [])
+        with self.assertRaises(sqlite3.ProgrammingError):
+            uim.auth_db.execute('SELECT 1')
+
+    def test_normal_shutdown_closes_open_channels(self):
+        at = FakeAT()
+        uim = UIM(at)
+        uim.channels.add(1)
+        uim.shutdown()
+        self.assertEqual(at.commands, ['AT+ZSIM=8,00708001,0'])
+
     def test_open_retries_select_only_after_explicit_parameter_error(self):
         aid = bytes.fromhex('A000000087100201')
         class SelectAT(FakeAT):

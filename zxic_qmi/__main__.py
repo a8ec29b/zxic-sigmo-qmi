@@ -87,7 +87,7 @@ def main():
                     try:
                         wms.shutdown(restore_cnmi=at.monitor_error is None)
                     finally:
-                        uim.shutdown()
+                        uim.shutdown(close_channels=at.monitor_error is None)
 
 
 def raise_exit():
