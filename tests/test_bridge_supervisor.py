@@ -14,17 +14,44 @@ spec.loader.exec_module(module)
 
 class SupervisorTest(unittest.TestCase):
     def test_recovery_restarts_only_running_managed_sigmo(self):
-        supervisor, sigmo, log = Mock(), Mock(), StringIO()
+        supervisor, log = Mock(), StringIO()
+        user = Mock(pw_uid=1000, pw_gid=1001, pw_name='tester', pw_dir='/home/tester')
+        child = Mock(pid=43)
+        child.poll.return_value = None
+        with patch.object(module.pwd, 'getpwuid', return_value=user):
+            sigmo = module.SigmoSupervisor(Path('/opt/sigmo'), 1000, None)
         supervisor.events.return_value = False
         module.recover_sigmo(supervisor, sigmo, log)
-        sigmo.restart.assert_not_called()
         supervisor.events.return_value = True
-        sigmo.status.return_value = {'running': False}
         module.recover_sigmo(supervisor, sigmo, log)
-        sigmo.restart.assert_not_called()
-        sigmo.status.return_value = {'running': True}
+        self.assertFalse(sigmo.recovering)
+        sigmo.child = child
         module.recover_sigmo(supervisor, sigmo, log)
-        sigmo.restart.assert_called_once()
+        self.assertTrue(sigmo.recovering)
+        child.terminate.assert_called_once()
+        supervisor.events.return_value = False
+        module.recover_sigmo(supervisor, sigmo, log)
+        child.terminate.assert_called_once()
+        child.poll.return_value = 1
+        with patch.object(sigmo, 'start') as start:
+            module.recover_sigmo(supervisor, sigmo, log)
+        start.assert_called_once()
+        self.assertFalse(sigmo.recovering)
+        self.assertIn('已重启', log.getvalue())
+
+    def test_manual_stop_cancels_pending_recovery(self):
+        user = Mock(pw_uid=1000, pw_gid=1001, pw_name='tester', pw_dir='/home/tester')
+        with patch.object(module.pwd, 'getpwuid', return_value=user):
+            sigmo = module.SigmoSupervisor(Path('/opt/sigmo'), 1000, None)
+        sigmo.child = Mock(pid=43)
+        sigmo.child.poll.return_value = None
+        sigmo.begin_recovery()
+        sigmo.stop()
+        self.assertFalse(sigmo.recovering)
+        sigmo.child.poll.return_value = 0
+        with patch.object(sigmo, 'start') as start:
+            self.assertFalse(sigmo.finish_recovery())
+        start.assert_not_called()
 
     def test_recovery_only_after_ready_then_loss_and_ready(self):
         supervisor = module.Supervisor(Path('/bridge'), '3-4', None)

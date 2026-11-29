@@ -70,6 +70,7 @@ class SigmoSupervisor:
         self.user = pwd.getpwuid(uid)
         self.log = log
         self.child = None
+        self.recovering = False
 
     def status(self):
         return {'running': self.child is not None and self.child.poll() is None,
@@ -92,6 +93,7 @@ class SigmoSupervisor:
         return self.status()
 
     def stop(self):
+        self.recovering = False
         if self.child is not None and self.child.poll() is None:
             self.child.terminate()
             self.child.wait(timeout=30)
@@ -101,13 +103,28 @@ class SigmoSupervisor:
         self.stop()
         return self.start()
 
+    def begin_recovery(self):
+        if not self.recovering and self.status()['running']:
+            self.child.terminate()
+            self.recovering = True
+
+    def finish_recovery(self):
+        if not self.recovering or self.status()['running']:
+            return False
+        self.start()
+        self.recovering = False
+        return True
+
 
 def recover_sigmo(supervisor, sigmo, log):
-    if not supervisor.events() or sigmo is None or not sigmo.status()['running']:
+    event = supervisor.events()
+    if sigmo is None:
         return
     try:
-        sigmo.restart()
-        print('桥接恢复后已重启受管理的 Sigmo。', file=log, flush=True)
+        if event:
+            sigmo.begin_recovery()
+        if sigmo.finish_recovery():
+            print('桥接恢复后已重启受管理的 Sigmo。', file=log, flush=True)
     except (OSError, subprocess.TimeoutExpired) as error:
         print(f'桥接恢复后重启 Sigmo 失败：{error}', file=log, flush=True)
 
