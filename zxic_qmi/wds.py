@@ -5,7 +5,7 @@ import logging
 import ipaddress
 import time
 
-from .pdp import active_context_ids, context_activity, context_definitions, qmi_runtime_tlvs
+from .pdp import context_activity, context_definitions, qmi_runtime_tlvs, runtime_contexts
 from .uim import Malformed, Unsupported
 
 
@@ -138,10 +138,20 @@ class WDS:
             return [(tag, struct.pack(fmt, count)) for bit, tag, fmt, count in fields if mask & (1 << bit)]
         if message == 0x2D:
             _handle, relay, context, address = self.live_session(client)
-            if context.cid not in active_context_ids(self.at.at('AT+CGACT?')):
-                raise RuntimeError('IMS PDP is no longer active')
+            activity = context_activity(self.at.at('AT+CGACT?')).get(context.cid)
+            if activity is not True:
+                raise RuntimeError('IMS PDP is inactive' if activity is False else 'IMS PDP activity is unknown')
+            candidates = runtime_contexts(self.at.at(f'AT+CGCONTRDP={context.cid}'))
+            current = [item for item in candidates
+                       if item.cid == context.cid and item.bearer_id == context.bearer_id
+                       and item.apn.casefold() == context.apn.casefold()
+                       and isinstance(item.local, ipaddress.IPv6Address)
+                       and (item.local == address.ip or
+                            (item.local.is_link_local and item.local.packed[8:] == address.ip.packed[8:]))]
+            if len(current) != 1:
+                raise RuntimeError('IMS PDP runtime no longer matches relay address')
             peer = ipaddress.IPv6Address('fe80::1')
-            return qmi_runtime_tlvs(context, 6, address) + [
+            return qmi_runtime_tlvs(current[0], 6, address) + [
                 (0x26, peer.packed + b'\x80'), (0x29, struct.pack('<I', 1400)), (0x2B, b'\x06')]
         if message == 0xA2:
             if self.wda is None or set(tlvs) - {0x10, 0x11}:

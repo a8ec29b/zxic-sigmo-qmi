@@ -179,3 +179,5 @@ USB 监听已确认失效时，桥接退出现在也跳过 SIM 逻辑通道的 A
 已加入 QMI UIM Write Transparent（0x0022）和 Write Record（0x0023）的 AT 转译：当前支持已有文件访问路径中的 MF 文件及 USIM 应用文件，单次写入最多 255 字节；返回 SIM 的状态字，不自动重发超时或失败的写入。该实现通过模拟测试，尚未在实体卡执行写入，也不代表 Sigmo 当前版本的号码编辑已接入该接口。
 
 NAS Signal Info 订阅（0x19）和 Serving System 订阅按客户端独立维护；桥接按轮询结果发送 0x0051 信号通知。当前只有在识别为 GSM 且 `CSQ` 为标准范围时提供 RSSI；未知信号以空测量表示，LTE 测量字段尚待确认，不能据此认为 LTE 信号显示已经完成。信号通知目前通过模拟测试，尚未在真实驻网状态验证。
+
+WDS Get Runtime Settings 每次重新查询 `CGACT` 和该 CID 的 `CGCONTRDP`，只在承载编号、APN 和 IPv6 接口标识与已启动的转发会话匹配时返回当前 DNS、P-CSCF 等参数；CID 未出现在活动状态列表时报告状态未知。参数变化和双栈匹配已通过模拟测试，尚待活动 IMS PDP 的实机验证。
