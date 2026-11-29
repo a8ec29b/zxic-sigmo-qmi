@@ -19,6 +19,7 @@ class NAS:
     def __init__(self, at):
         self.at = at
         self.clients = set()
+        self.pending_clients = set()
         self.last_serving = None
         self.next_poll = 0
 
@@ -29,6 +30,8 @@ class NAS:
         if enabled not in (0, 1):
             raise Malformed()
         if enabled:
+            if client not in self.clients:
+                self.pending_clients.add(client)
             self.clients.add(client)
         else:
             self.release(client)
@@ -36,6 +39,7 @@ class NAS:
 
     def release(self, client):
         self.clients.discard(client)
+        self.pending_clients.discard(client)
         if not self.clients:
             self.last_serving = None
             self.next_poll = 0
@@ -50,15 +54,18 @@ class NAS:
         except (RuntimeError, ValueError, Unsupported) as error:
             logging.warning('cannot poll NAS serving system: %s', error)
             return []
-        if values == self.last_serving:
+        recipients = self.clients if values != self.last_serving else self.pending_clients
+        if not recipients:
             return []
         self.last_serving = values
+        recipients = sorted(recipients)
+        self.pending_clients.clear()
         indication_tags = {0x1c: 0x1d, 0x1d: 0x1e, 0x24: 0x25, 0x27: 0x29}
         payload = b''.join(struct.pack('<BH', indication_tags.get(tag, tag), len(value)) + value
                            for tag, value in values)
         body = struct.pack('<BHHH', 4, 0, 0x24, len(payload)) + payload
         return [struct.pack('<BHBBB', 1, len(body) + 5, 0x80, 3, client) + body
-                for client in sorted(self.clients)]
+                for client in recipients]
 
     def request(self, message, tlvs):
         if message == 0x4D:

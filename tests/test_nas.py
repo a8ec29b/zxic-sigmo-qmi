@@ -57,6 +57,27 @@ class NASTest(unittest.TestCase):
         with self.assertRaises(Unsupported):
             nas.register_events(1, {0x19: b'\1'})
 
+    def test_late_subscriber_receives_current_serving_state_once(self):
+        at = FakeAT('+CEREG: 2,2\r\nOK', '+CGATT: 0\r\nOK')
+        nas = NAS(at)
+        nas.register_events(1, {0x13: b'\1'})
+        self.assertEqual([frame[5] for frame in nas.poll_events(0)], [1])
+        nas.register_events(2, {0x13: b'\1'})
+        self.assertEqual([frame[5] for frame in nas.poll_events(5)], [2])
+        nas.register_events(2, {0x13: b'\1'})
+        self.assertEqual(nas.poll_events(10), [])
+        nas.release(2)
+        nas.register_events(2, {0x13: b'\1'})
+        at.responses['AT+CEREG?'] = 'ERROR'
+        with self.assertLogs(level='WARNING'):
+            self.assertEqual(nas.poll_events(15), [])
+        at.responses['AT+CEREG?'] = '+CEREG: 2,2\r\nOK'
+        self.assertEqual([frame[5] for frame in nas.poll_events(20)], [2])
+        nas.register_events(3, {0x13: b'\1'})
+        nas.release(3)
+        at.responses['AT+CEREG?'] = '+CEREG: 2,3\r\nOK'
+        self.assertEqual([frame[5] for frame in nas.poll_events(25)], [1, 2])
+
     def test_serving_poll_failure_does_not_emit_a_false_change(self):
         at = FakeAT('+CEREG: 2,2\r\nOK', '+CGATT: 0\r\nOK')
         nas = NAS(at)
