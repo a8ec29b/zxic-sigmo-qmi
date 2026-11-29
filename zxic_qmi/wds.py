@@ -20,6 +20,9 @@ class WDS:
         self.next_handle = 1
         self.disconnected = set()
         self.next_status_poll = 0
+        self.suppressed = set()
+        self.extended = set()
+        self.runtime_snapshots = {}
 
     def release(self, client):
         session = self.sessions.pop(client, None)
@@ -28,6 +31,9 @@ class WDS:
         self.bindings.pop(client, None)
         self.families.pop(client, None)
         self.disconnected.discard(client)
+        self.suppressed.discard(client)
+        self.extended.discard(client)
+        self.runtime_snapshots.pop(client, None)
 
     def poll_events(self, now=None):
         now = time.monotonic() if now is None else now
@@ -48,9 +54,29 @@ class WDS:
             if client in self.disconnected:
                 continue
             if session[1].running and activity.get(session[2].cid) is not False:
+                if client in self.extended and activity.get(session[2].cid) is True:
+                    try:
+                        current = dict(self.request(client, 0x2D, {}))
+                    except (RuntimeError, ValueError) as error:
+                        logging.warning('cannot poll WDS runtime settings: %s', error)
+                    else:
+                        previous = self.runtime_snapshots.get(client)
+                        self.runtime_snapshots[client] = current
+                        if previous is not None:
+                            fields = ((3, (0x14,)), (4, (0x27, 0x28)), (8, (0x25,)),
+                                      (9, (0x26,)), (11, (0x2E,)), (13, (0x29,)), (15, (0x2B,)))
+                            mask = sum(1 << bit for bit, tags in fields
+                                       if any(previous.get(tag) != current.get(tag) for tag in tags))
+                            if mask:
+                                payload = struct.pack('<BHI', 0x10, 4, mask)
+                                body = struct.pack('<BHHH', 4, 0, 0x8C, len(payload)) + payload
+                                indications.append(struct.pack('<BHBBB', 1, len(body) + 5, 0x80, 1, client) + body)
                 continue
             session[1].close()
             self.disconnected.add(client)
+            self.runtime_snapshots.pop(client, None)
+            if client in self.suppressed:
+                continue
             payload = struct.pack('<BHBB', 1, 2, 1, 0)
             body = struct.pack('<BHHH', 4, 0, 0x22, len(payload)) + payload
             indications.append(struct.pack('<BHBBB', 1, len(body) + 5, 0x80, 1, client) + body)
@@ -67,6 +93,22 @@ class WDS:
         return session
 
     def request(self, client, message, tlvs):
+        if message == 0x03:
+            if set(tlvs) - {0x11, 0x12, 0x19}:
+                raise Unsupported()
+            for value in tlvs.values():
+                if len(value) != 1 or value[0] not in (0, 1):
+                    raise Malformed()
+            if tlvs.get(0x19) == b'\x01':
+                raise Unsupported()
+            if 0x11 in tlvs:
+                (self.suppressed.add if tlvs[0x11] == b'\x01' else self.suppressed.discard)(client)
+            if 0x12 in tlvs:
+                was_enabled = client in self.extended
+                (self.extended.add if tlvs[0x12] == b'\x01' else self.extended.discard)(client)
+                if was_enabled != (client in self.extended):
+                    self.runtime_snapshots.pop(client, None)
+            return []
         if message == 0x20:
             logging.info('WDS start client=%d mux=%s family=%s tags=%s', client,
                          self.bindings.get(client), self.families.get(client), sorted(tlvs))
@@ -75,6 +117,7 @@ class WDS:
                     session[1].close()
                     del self.sessions[owner]
                     self.disconnected.discard(owner)
+                    self.runtime_snapshots.pop(owner, None)
             if self.relay_factory is None or client not in self.bindings or self.sessions:
                 raise Unsupported()
             if set(tlvs) - {0x14, 0x19, 0x30, 0x31, 0x35}:
@@ -117,6 +160,7 @@ class WDS:
             self.sessions.pop(client)
             session[1].close()
             self.disconnected.discard(client)
+            self.runtime_snapshots.pop(client, None)
             return []
         if message == 0x22:
             session = self.sessions.get(client)

@@ -28,6 +28,52 @@ class AT:
 
 
 class WDSTest(unittest.TestCase):
+    def test_status_subscriptions_detect_dns_changes_and_suppress_disconnect(self):
+        class RuntimeAT:
+            dns = '2001:db8::53'
+            active = True
+
+            def at(self, command):
+                if command == 'AT+CGACT?':
+                    return f'+CGACT: 2,{int(self.active)}\r\nOK'
+                if command == 'AT+CGCONTRDP=2':
+                    return f'+CGCONTRDP: 2,6,"ims","fe80::1",,"{self.dns}"\r\nOK'
+                raise AssertionError(command)
+
+        class Relay:
+            running = True
+
+            def close(self):
+                self.running = False
+
+        at, relay = RuntimeAT(), Relay()
+        context, = runtime_contexts('+CGCONTRDP: 2,6,"ims","fe80::1"')
+        wds = WDS(at)
+        wds.sessions[7] = (1, relay, context, ipaddress.IPv6Interface('2001:db8::1/64'))
+        self.assertEqual(wds.request(7, 3, {0x11: b'\x01', 0x12: b'\x01'}), [])
+        self.assertEqual(wds.poll_events(0), [])
+        at.dns = '2001:db8::54'
+        indication, = wds.poll_events(5)
+        self.assertEqual(struct.unpack_from('<H', indication, 9)[0], 0x8C)
+        self.assertEqual(indication[13:], struct.pack('<BHI', 0x10, 4, 1 << 4))
+        self.assertEqual(wds.poll_events(10), [])
+        at.active = False
+        self.assertEqual(wds.poll_events(15), [])
+        self.assertFalse(relay.running)
+        self.assertNotIn(7, wds.runtime_snapshots)
+        wds.release(7)
+        self.assertNotIn(7, wds.extended)
+        self.assertNotIn(7, wds.suppressed)
+
+    def test_status_subscription_validation_is_atomic(self):
+        wds = WDS(AT())
+        with self.assertRaises(Unsupported):
+            wds.request(1, 3, {0x11: b'\x01', 0x19: b'\x01'})
+        with self.assertRaises(Malformed):
+            wds.request(1, 3, {0x12: b'\x02'})
+        self.assertEqual(wds.suppressed, set())
+        self.assertEqual(wds.extended, set())
+
     def test_packet_statistics_are_scoped_to_live_session_and_requested_fields(self):
         class Relay:
             running = True
