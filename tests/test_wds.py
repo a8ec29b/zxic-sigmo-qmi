@@ -28,6 +28,37 @@ class AT:
 
 
 class WDSTest(unittest.TestCase):
+    def test_stopped_relay_does_not_block_a_new_session(self):
+        context, = runtime_contexts('+CGCONTRDP: 2,6,"ims","fe80::1"')
+
+        class Relay:
+            running = False
+            closed = False
+
+            def start(self, mux):
+                self.running = True
+                return context, ipaddress.IPv6Interface('2001:db8::1/64')
+
+            def close(self):
+                self.closed = True
+                self.running = False
+
+        old, new = Relay(), Relay()
+        relays = iter((old, new))
+        wds = WDS(AT(), relay_factory=lambda: next(relays))
+        wds.bindings.update({1: 2, 2: 2})
+        request_tlvs = {0x14: b'ims', 0x19: b'\x06'}
+        wds.request(1, 0x20, request_tlvs)
+        with self.assertRaises(Unsupported):
+            wds.request(2, 0x20, request_tlvs)
+        old.running = False
+        self.assertEqual(dict(wds.request(1, 0x22, {}))[1], b'\x01')
+        result = dict(wds.request(2, 0x20, request_tlvs))
+        self.assertTrue(old.closed)
+        self.assertEqual(result[1], struct.pack('<I', 2))
+        self.assertEqual(set(wds.sessions), {2})
+        self.assertEqual(wds.bindings[1], 2)
+
     def test_ims_session_requires_live_relay_and_releases_it(self):
         class ActiveAT(AT):
             def at(self, command):

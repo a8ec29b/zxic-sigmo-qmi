@@ -39,6 +39,10 @@ class WDS:
         if message == 0x20:
             logging.info('WDS start client=%d mux=%s family=%s tags=%s', client,
                          self.bindings.get(client), self.families.get(client), sorted(tlvs))
+            for owner, session in list(self.sessions.items()):
+                if not session[1].running:
+                    session[1].close()
+                    del self.sessions[owner]
             if self.relay_factory is None or client not in self.bindings or self.sessions:
                 raise Unsupported()
             if set(tlvs) - {0x14, 0x19, 0x30, 0x31, 0x35}:
