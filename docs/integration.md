@@ -181,3 +181,5 @@ USB 监听已确认失效时，桥接退出现在也跳过 SIM 逻辑通道的 A
 NAS Signal Info 订阅（0x19）和 Serving System 订阅按客户端独立维护；桥接按轮询结果发送 0x0051 信号通知。当前只有在识别为 GSM 且 `CSQ` 为标准范围时提供 RSSI；未知信号以空测量表示，LTE 测量字段尚待确认，不能据此认为 LTE 信号显示已经完成。信号通知目前通过模拟测试，尚未在真实驻网状态验证。
 
 WDS Get Runtime Settings 每次重新查询 `CGACT` 和该 CID 的 `CGCONTRDP`，只在承载编号、APN 和 IPv6 接口标识与已启动的转发会话匹配时返回当前 DNS、P-CSCF 等参数；CID 未出现在活动状态列表时报告状态未知。参数变化和双栈匹配已通过模拟测试，尚待活动 IMS PDP 的实机验证。
+
+2026-11-30 检查实际运行的 Sigmo 二进制（dev-2e94821b）符号，发现它包含 `qmiSession.UpdateMSISDN` 和 `qcom.Client.WriteRecord`，同时也包含 AT 的 CRSM/CSIM 实现。此前根据另一版本源码推断编辑必需独立 AT 端口的结论不适用于这一运行版本。测试前通过独立 AT 接口只读保存当前 EF.MSISDN 第 1 条的完整 32 字节记录；通过 Sigmo MCP 以当前号码调用更新返回成功，再读记录与原内容完全一致。因为号码未改变，不能判断应用是否执行了卡写入，也不能据此验证 QMI Write Record；不同号码的写入和恢复仍需实际验证。
