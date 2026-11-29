@@ -123,7 +123,7 @@ def recover_sigmo(supervisor, sigmo, log):
     try:
         if event:
             sigmo.begin_recovery()
-        if sigmo.finish_recovery():
+        if supervisor.ready and sigmo.finish_recovery():
             print('桥接恢复后已重启受管理的 Sigmo。', file=log, flush=True)
     except (OSError, subprocess.TimeoutExpired) as error:
         print(f'桥接恢复后重启 Sigmo 失败：{error}', file=log, flush=True)

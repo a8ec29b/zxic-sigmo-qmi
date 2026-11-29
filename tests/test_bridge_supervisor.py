@@ -21,6 +21,7 @@ class SupervisorTest(unittest.TestCase):
         with patch.object(module.pwd, 'getpwuid', return_value=user):
             sigmo = module.SigmoSupervisor(Path('/opt/sigmo'), 1000, None)
         supervisor.events.return_value = False
+        supervisor.ready = True
         module.recover_sigmo(supervisor, sigmo, log)
         supervisor.events.return_value = True
         module.recover_sigmo(supervisor, sigmo, log)
@@ -34,6 +35,11 @@ class SupervisorTest(unittest.TestCase):
         child.terminate.assert_called_once()
         child.poll.return_value = 1
         with patch.object(sigmo, 'start') as start:
+            supervisor.ready = False
+            module.recover_sigmo(supervisor, sigmo, log)
+            start.assert_not_called()
+            self.assertTrue(sigmo.recovering)
+            supervisor.ready = True
             module.recover_sigmo(supervisor, sigmo, log)
         start.assert_called_once()
         self.assertFalse(sigmo.recovering)
