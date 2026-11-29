@@ -22,6 +22,10 @@ WMS 的 SIM 存储通过 `CMGF`、`CPMS="SM"`、`CMGL`、`CMGR` 和 `CMGD` 访�
 
 当前设备的 `/etc/inittab` 启动 `/etc/rc`，后者分别启动 `zte_ufi` 和 `goahead`；根文件系统为只读 squashfs，`zte_ufi` 由 PID 1 持有，当前 `need_support_sms` 为 `yes`。旧 IMS 安装脚本会在该值为 `no` 时将它改为 `yes`。这些信息不能证明切换该开关会停止抢收或可动态生效；停用整个 `zte_ufi` 还会影响其网络和 AT 管理职责。研究接管时需要先确认具体短信模块及启动行为，保留原配置和恢复步骤，再在替代接收路径得到真实短信验证后实施。
 
+对上文记录的当前 `zte_ufi` 版本进一步静态分析发现，初始化时读取 `need_support_sms`，当值不是 `no` 时设置内部标志；随后依据该标志向内部模块发送初始化消息。当前未观察到独立的 `zte_isms` 进程。该证据支持将此开关作为后续隔离实验的候选，但还不能证明它控制所有短信接收和删除路径，也没有修改设备开关。
+
+2026-11-29 通过桥接管理器加载 ICCID 短信归属修复后，设备数据库已增加 `iccid` 列，Sigmo 重新读到当前 SIM，空短信列表正常返回。桥重启后 Sigmo 的旧 IMS 会话关闭超时，新 Wi-Fi Calling 隧道等待注册位置；重启 Sigmo 后收到 IMS registered，自动恢复仍待修复。此次没有真实短信或换卡验证。
+
 SIM 存储的 QMI Raw Write 通过 `CMGW` 支持已发送和未发送 PDU；接收状态的写入尚未验证。实机使用未发送测试 PDU 通过 WMS 转译写入、列举、读回和删除，清理后 SIM 存储再次报告空。额外测试表明 `ZMGL=4` 和 `ZMGR` 可读取同一条 SIM 记录，不能据此认为它们访问独立的 `ME` 存储。只读检查的厂商数据库存在 9 条历史短信，保存的是解析后的字段，其中有长短信合并记录，并非可直接当作原始 PDU 的数据。
 
 棒内当前运行 `/tmp/zxct-ims --webui`。它需要在 Sigmo IMS 路径实际接管后移除；`zxic-chnct-ims/deploy/uninstall-autostart.sh` 记录了其安装入口及卸载行为。旧项目已有 `AT+ZPDPACT` 激活 IMS、`AT+ZSIM` 鉴权和设备端 IPv6 转发的实验结果，但不能把 ECM 或 TUN 直接视作 QMAP。Sigmo 的 VoLTE QMI 路径要求相应数据接口和 mux 语义，需一并实现并验证。
