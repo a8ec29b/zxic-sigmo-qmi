@@ -209,6 +209,34 @@ class UIMTest(unittest.TestCase):
         result = translate(request(0x24, [(1, b'\x00\x00'), (2, b'\x00\x2f\x04\x00\x3f\x20\x7f')]), uim)
         self.assertEqual(decode_response(result)[2][2], struct.pack('<HH', 1, 94))
 
+    def test_usim_telecom_file_access_reselects_application_and_path(self):
+        aid = bytes.fromhex('A000000087100201')
+        class USIM(UIM):
+            def usim_applications(self):
+                return [aid]
+            def open(self, tlvs):
+                return [(0x10, b'\x01')]
+            def close(self, tlvs):
+                self.closed = True
+                return []
+            def send(self, tlvs):
+                command = tlvs[2][2:]
+                self.commands.append(command)
+                data = b'\x90\x00' if command[1] == 0xA4 else b'abc\x90\x00'
+                return [(0x10, struct.pack('<H', len(data)) + data)]
+        uim = USIM(FakeAT())
+        uim.commands, uim.closed = [], False
+        tlvs = {1: b'\x00\x00', 2: bytes.fromhex('E56F06003FFF7F107F')}
+        with uim.file_access(tlvs) as (file_id, read):
+            self.assertEqual(read(192, file_id, 0, 0, 15), (b'\x90\x00', b''))
+            self.assertEqual(read(178, file_id, 1, 4, 3), (b'\x90\x00', b'abc'))
+        select_aid = bytes.fromhex('00A4040408') + aid
+        select_path = bytes.fromhex('00A40804047F106FE5')
+        self.assertEqual(uim.commands, [select_aid, select_path, select_aid, select_path,
+                                        bytes.fromhex('00B2010403')])
+        self.assertTrue(uim.closed)
+        uim.shutdown()
+
     def test_increase_security_is_not_append_security(self):
         uim = UIM(FakeAT())
         fcp = bytes.fromhex('621482054621000a0283022f008b032f060180020014')

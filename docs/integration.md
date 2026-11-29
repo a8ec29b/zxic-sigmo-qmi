@@ -52,7 +52,7 @@ SIM 存储的 QMI Raw Write 通过 `CMGW` 支持已发送和未发送 PDU；接�
 
 棒内当前运行 `/tmp/zxct-ims --webui`。它需要在 Sigmo IMS 路径实际接管后移除；`zxic-chnct-ims/deploy/uninstall-autostart.sh` 记录了其安装入口及卸载行为。旧项目已有 `AT+ZPDPACT` 激活 IMS、`AT+ZSIM` 鉴权和设备端 IPv6 转发的实验结果，但不能把 ECM 或 TUN 直接视作 QMAP。Sigmo 的 VoLTE QMI 路径要求相应数据接口和 mux 语义，需一并实现并验证。
 
-当前卡状态来自 `AT+CPIN?` 和 `AT+CRSM` 读取的 EF.DIR，只有唯一 USIM 应用时才标记主应用。QMI 文件读取支持 MF 下的 EF.DIR、EF.ICCID、EF.ARR，以及唯一 USIM 应用的直接子文件；属性查询仅转换已识别的 EF.ARR 规则。ISIM、其他文件路径、复杂访问规则和卡状态变更事件仍待实现。未知 PIN 状态和重试次数保持未知；`AT+ZATR?` 和 `AT+ATR?` 均不支持。固件的 `AT+ZCARDATR?` 在通知开启时同时返回开关和真实 ATR；转译进程读取该值并通过 QMI UIM Get ATR 返回。Sigmo 已据此识别 eUICC。
+当前卡状态来自 `AT+CPIN?` 和 `AT+CRSM` 读取的 EF.DIR，只有唯一 USIM 应用时才标记主应用。QMI 文件读取支持 MF 下的 EF.DIR、EF.ICCID、EF.ARR、唯一 USIM 应用的直接子文件及其 DF.TELECOM 子文件；属性查询仅转换已识别的 EF.ARR 规则。当前 One NZ 卡对 DF.TELECOM 下的 EF.PSISMSC 返回 `6A82`，因此尚未实证读取该文件或其访问规则。ISIM、其他文件路径和复杂访问规则仍待实现。未知 PIN 状态和重试次数保持未知；`AT+ZATR?` 和 `AT+ATR?` 均不支持。固件的 `AT+ZCARDATR?` 在通知开启时同时返回开关和真实 ATR；转译进程读取该值并通过 QMI UIM Get ATR 返回。Sigmo 已据此识别 eUICC。
 
 Sigmo 使用的主 USIM PIN1 验证、PUK 解锁、PIN 开关及修改请求现分别转为 `CPIN`、`CLCK` 和 `CPWD`。只接受数字凭据和主配置会话，不自动重试；已用模拟 AT 响应验证命令和部分明确的 CME 错误映射，未对实卡执行 PIN 操作。设备对锁卡时 EF.DIR 的访问、锁卡后的重试次数和固件实际错误码仍需实机确认，不能宣称 PIN 管理已端到端通过。
 

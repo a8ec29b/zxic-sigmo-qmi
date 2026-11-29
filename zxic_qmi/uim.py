@@ -368,7 +368,8 @@ class UIM:
         if session in (b'\x00\x00', b'\x04\x00', b'\x06\x00') and value[3:] == b'\x00\x3f' and file_id in (0x2F00, 0x2FE2, 0x2F06):
             yield file_id, self.crsm
             return
-        if session[0] not in (0, 4) or value[3:] != b'\x00\x3f\xff\x7f':
+        path = value[3:]
+        if session[0] not in (0, 4) or path not in (b'\x00\x3f\xff\x7f', b'\x00\x3f\xff\x7f\x10\x7f'):
             raise Unsupported()
         apps = self.usim_applications()
         if len(apps) != 1 or (session[0] == 4 and not session[2:]) or (session[2:] and session[2:] != apps[0]):
@@ -380,7 +381,16 @@ class UIM:
                 return response[-2:], response[:-2]
 
             def read(command, current_id, p1, p2, p3, data=None):
-                sw, selected = apdu(b'\x00\xa4\x00\x04\x02' + current_id.to_bytes(2, 'big'))
+                if len(path) > 4:
+                    sw, selected = apdu(b'\x00\xa4\x04\x04' + bytes([len(apps[0])]) + apps[0])
+                    if sw[0] in (0x61, 0x9F):
+                        sw, selected = apdu(bytes([0, 0xC0, 0, 0, sw[1]]))
+                    if sw != b'\x90\x00':
+                        return sw, selected
+                    target = b'\x7f\x10' + current_id.to_bytes(2, 'big')
+                    sw, selected = apdu(b'\x00\xa4\x08\x04' + bytes([len(target)]) + target)
+                else:
+                    sw, selected = apdu(b'\x00\xa4\x00\x04\x02' + current_id.to_bytes(2, 'big'))
                 if sw[0] in (0x61, 0x9F):
                     sw, selected = apdu(bytes([0, 0xC0, 0, 0, sw[1]]))
                 if command == 192 or sw != b'\x90\x00':
