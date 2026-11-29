@@ -65,6 +65,10 @@ class NetworkScanTest(unittest.TestCase):
         self.assertEqual(registration_command(0x22, {1: b'\2', 0x10: struct.pack('<HHB', 460, 1, 0xff),
                                                        0x12: b'\0'}), 'AT+COPS=1,2,"46001"')
         self.assertEqual(registration_command(0x22, {1: b'\1'}), 'AT+COPS=0')
+        self.assertEqual(registration_command(0x33, {0x16: struct.pack('<BHH', 1, 310, 260)}),
+                         'AT+COPS=1,2,"310260"')
+        self.assertEqual(registration_command(0x22, {1: b'\2', 0x10: struct.pack('<HHB', 310, 260, 8)}),
+                         'AT+COPS=1,2,"310260",7')
 
     def test_registration_rejects_unmapped_preferences_and_ambiguous_mnc(self):
         selection = struct.pack('<BHH', 1, 310, 1)

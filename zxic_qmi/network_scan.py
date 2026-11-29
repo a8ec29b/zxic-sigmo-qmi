@@ -42,9 +42,11 @@ def registration_command(message, tlvs):
         return 'AT+COPS=0'
     if mode != 1:
         raise Malformed()
-    if mcc > 999 or mnc > 999 or digit_tag not in tlvs:
+    if mcc > 999 or mnc > 999:
         raise Unsupported()
-    three = _one(tlvs[digit_tag])
+    if digit_tag not in tlvs and mnc < 100:
+        raise Unsupported()
+    three = _one(tlvs[digit_tag]) if digit_tag in tlvs else 1
     if three not in (0, 1) or (not three and mnc > 99):
         raise Malformed()
     command = f'AT+COPS=1,2,"{mcc:03d}{mnc:0{3 if three else 2}d}"'
