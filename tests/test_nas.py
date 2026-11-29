@@ -55,7 +55,7 @@ class NASTest(unittest.TestCase):
         self.assertEqual(nas.clients, set())
         self.assertEqual(nas.poll_events(15), [])
         with self.assertRaises(Unsupported):
-            nas.register_events(1, {0x19: b'\1'})
+            nas.register_events(1, {0x1a: b'\1'})
 
     def test_late_subscriber_receives_current_serving_state_once(self):
         at = FakeAT('+CEREG: 2,2\r\nOK', '+CGATT: 0\r\nOK')
@@ -88,6 +88,27 @@ class NASTest(unittest.TestCase):
             self.assertEqual(nas.poll_events(5), [])
         at.responses['AT+CEREG?'] = '+CEREG: 2,2\r\nOK'
         self.assertEqual(nas.poll_events(10), [])
+
+    def test_signal_indications_and_serving_subscriptions_are_independent(self):
+        at = FakeAT('+CEREG: 2,2\r\nOK', '+CGATT: 0\r\nOK', '+COPS: 0,2,"53001",0\r\nOK')
+        at.responses['AT+CSQ'] = '+CSQ: 15,99\r\nOK'
+        nas = NAS(at)
+        nas.register_events(1, {0x13: b'\1', 0x19: b'\1'})
+        events = nas.poll_events(0)
+        self.assertEqual([struct.unpack_from('<H', item, 9)[0] for item in events], [0x24, 0x51])
+        self.assertEqual(events[1][13:], bytes.fromhex('120100AD'))
+        nas.register_events(2, {0x19: b'\1'})
+        events = nas.poll_events(5)
+        self.assertEqual([(event[5], struct.unpack_from('<H', event, 9)[0]) for event in events], [(2, 0x51)])
+        nas.register_events(1, {0x19: b'\0'})
+        at.responses['AT+CSQ'] = '+CSQ: 99,99\r\nOK'
+        events = nas.poll_events(10)
+        self.assertEqual([(event[5], struct.unpack_from('<H', event, 9)[0]) for event in events], [(2, 0x51)])
+        self.assertEqual(events[0][13:], b'')
+        self.assertEqual(nas.clients, {1})
+        nas.release(1)
+        nas.release(2)
+        self.assertEqual(nas.poll_events(15), [])
 
     def test_system_info_reports_known_lte_data_without_inventing_vops(self):
         at = FakeAT('+CEREG: 2,1,"59AC","04309168",7,0\r\nOK', '+CGATT: 1\r\nOK')

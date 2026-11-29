@@ -22,50 +22,76 @@ class NAS:
         self.pending_clients = set()
         self.last_serving = None
         self.next_poll = 0
+        self.signal_clients = set()
+        self.pending_signal_clients = set()
+        self.last_signal = None
+        self.next_signal_poll = 0
 
     def register_events(self, client, tlvs):
-        if set(tlvs) != {0x13}:
+        if not tlvs or set(tlvs) - {0x13, 0x19}:
             raise Unsupported()
-        enabled = _one(tlvs[0x13])
-        if enabled not in (0, 1):
+        values = {tag: _one(value) for tag, value in tlvs.items()}
+        if any(value not in (0, 1) for value in values.values()):
             raise Malformed()
-        if enabled:
-            if client not in self.clients:
-                self.pending_clients.add(client)
-            self.clients.add(client)
-        else:
-            self.release(client)
-        return []
-
-    def release(self, client):
-        self.clients.discard(client)
-        self.pending_clients.discard(client)
+        for tag, clients, pending in ((0x13, self.clients, self.pending_clients),
+                                       (0x19, self.signal_clients, self.pending_signal_clients)):
+            if tag not in values:
+                continue
+            if values[tag]:
+                if client not in clients:
+                    pending.add(client)
+                clients.add(client)
+            else:
+                clients.discard(client)
+                pending.discard(client)
         if not self.clients:
             self.last_serving = None
             self.next_poll = 0
+        if not self.signal_clients:
+            self.last_signal = None
+            self.next_signal_poll = 0
+        return []
+
+    def release(self, client):
+        self.register_events(client, {0x13: b'\0', 0x19: b'\0'})
 
     def poll_events(self, now=None):
         now = time.monotonic() if now is None else now
-        if not self.clients or now < self.next_poll:
-            return []
-        self.next_poll = now + 5
-        try:
-            values = self.request(0x24, {})
-        except (RuntimeError, ValueError, Unsupported) as error:
-            logging.warning('cannot poll NAS serving system: %s', error)
-            return []
-        recipients = self.clients if values != self.last_serving else self.pending_clients
-        if not recipients:
-            return []
-        self.last_serving = values
-        recipients = sorted(recipients)
-        self.pending_clients.clear()
-        indication_tags = {0x1c: 0x1d, 0x1d: 0x1e, 0x24: 0x25, 0x27: 0x29}
-        payload = b''.join(struct.pack('<BH', indication_tags.get(tag, tag), len(value)) + value
+        indications = []
+        if self.clients and now >= self.next_poll:
+            self.next_poll = now + 5
+            try:
+                values = self.request(0x24, {})
+            except (RuntimeError, ValueError, Unsupported) as error:
+                logging.warning('cannot poll NAS serving system: %s', error)
+            else:
+                recipients = self.clients if values != self.last_serving else self.pending_clients
+                if recipients:
+                    self.last_serving = values
+                    tags = {0x1c: 0x1d, 0x1d: 0x1e, 0x24: 0x25, 0x27: 0x29}
+                    indications.extend(self._indications(0x24, values, recipients, tags))
+                    self.pending_clients.clear()
+        if self.signal_clients and now >= self.next_signal_poll:
+            self.next_signal_poll = now + 5
+            try:
+                values = self.request(0x4F, {})
+            except (RuntimeError, ValueError, Unsupported) as error:
+                logging.warning('cannot poll NAS signal: %s', error)
+            else:
+                recipients = self.signal_clients if values != self.last_signal else self.pending_signal_clients
+                if recipients:
+                    self.last_signal = values
+                    indications.extend(self._indications(0x51, values, recipients, {}))
+                    self.pending_signal_clients.clear()
+        return indications
+
+    @staticmethod
+    def _indications(message, values, recipients, tags):
+        payload = b''.join(struct.pack('<BH', tags.get(tag, tag), len(value)) + value
                            for tag, value in values)
-        body = struct.pack('<BHHH', 4, 0, 0x24, len(payload)) + payload
+        body = struct.pack('<BHHH', 4, 0, message, len(payload)) + payload
         return [struct.pack('<BHBBB', 1, len(body) + 5, 0x80, 3, client) + body
-                for client in recipients]
+                for client in sorted(recipients)]
 
     def request(self, message, tlvs):
         if message == 0x4D:
