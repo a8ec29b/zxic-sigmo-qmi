@@ -1,7 +1,9 @@
 import ipaddress
+import os
 import socket
 import threading
 import unittest
+from unittest.mock import patch
 
 from zxic_qmi.l3_relay import Heartbeat, forward_once, handshake
 
@@ -54,6 +56,27 @@ class L3RelayTest(unittest.TestCase):
         responder.start()
         handshake(StartingSocket(), address, timeout=3)
         responder.join()
+
+    def test_oversized_qmap_frame_does_not_block_following_packets(self):
+        local = ipaddress.IPv6Address('2001:db8::1')
+        remote = ipaddress.IPv6Address('2001:db8::2')
+        data, kernel = socket.socketpair(type=socket.SOCK_DGRAM)
+        udp, device = socket.socketpair(type=socket.SOCK_DGRAM)
+        for sock in (data, kernel, udp, device):
+            self.addCleanup(sock.close)
+        large = b'\x60\0\0\0' + (1460).to_bytes(2, 'big') + b'\x11\x40' + local.packed + remote.packed + bytes(1460)
+        kernel.send(b'\x00\x02' + len(large).to_bytes(2, 'big') + large)
+        real_read = os.read
+        def kernel_read(fd, size):
+            if size < 1504:
+                raise OSError(90, 'Message too long')
+            return real_read(fd, size)
+        with patch('zxic_qmi.l3_relay.os.read', side_effect=kernel_read):
+            self.assertEqual(forward_once(data.fileno(), udp, local, 0.1, mux=2), (0, 0))
+        small = b'\x60\0\0\0\0\x03\x11\x40' + local.packed + remote.packed + b'abc'
+        kernel.send(b'\x00\x02' + len(small).to_bytes(2, 'big') + small)
+        self.assertEqual(forward_once(data.fileno(), udp, local, 0.1, mux=2), (len(small), 0))
+        self.assertEqual(device.recv(1500), small)
 
     def test_handshake_requires_echo_from_device(self):
         address = ipaddress.IPv6Address('2001:db8::1')

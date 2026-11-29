@@ -20,7 +20,7 @@ def forward_once(data_fd, udp, address, timeout=None, on_ack=None, mux=None):
     sent = received = 0
     readable, _, _ = select.select([data_fd, udp], [], [], timeout)
     if data_fd in readable:
-        packet = os.read(data_fd, 1500)
+        packet = os.read(data_fd, 1504)
         if mux is not None:
             if (len(packet) < 4 or packet[0] & 0xc0 or packet[1] != mux or
                     int.from_bytes(packet[2:4], 'big') != len(packet) - 4 or
