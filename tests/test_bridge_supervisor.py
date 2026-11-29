@@ -1,4 +1,6 @@
 import importlib.util
+import os
+from io import StringIO
 from pathlib import Path
 import tempfile
 import unittest
@@ -11,6 +13,46 @@ spec.loader.exec_module(module)
 
 
 class SupervisorTest(unittest.TestCase):
+    def test_recovery_restarts_only_running_managed_sigmo(self):
+        supervisor, sigmo, log = Mock(), Mock(), StringIO()
+        supervisor.events.return_value = False
+        module.recover_sigmo(supervisor, sigmo, log)
+        sigmo.restart.assert_not_called()
+        supervisor.events.return_value = True
+        sigmo.status.return_value = {'running': False}
+        module.recover_sigmo(supervisor, sigmo, log)
+        sigmo.restart.assert_not_called()
+        sigmo.status.return_value = {'running': True}
+        module.recover_sigmo(supervisor, sigmo, log)
+        sigmo.restart.assert_called_once()
+
+    def test_recovery_only_after_ready_then_loss_and_ready(self):
+        supervisor = module.Supervisor(Path('/bridge'), '3-4', None)
+        self.addCleanup(os.close, supervisor.event_read)
+        self.addCleanup(os.close, supervisor.event_write)
+        os.write(supervisor.event_write, b'ready\n')
+        self.assertFalse(supervisor.events())
+        os.write(supervisor.event_write, b'lost\nready\nready\n')
+        self.assertTrue(supervisor.events())
+        self.assertFalse(supervisor.events())
+        os.write(supervisor.event_write, b'lost\nready\nlost\n')
+        self.assertFalse(supervisor.events())
+        os.write(supervisor.event_write, b'ready\n')
+        self.assertTrue(supervisor.events())
+
+    def test_manual_restart_marks_a_ready_bridge_for_recovery(self):
+        child = Mock(pid=42)
+        child.poll.return_value = None
+        with patch.object(module.subprocess, 'Popen', return_value=child):
+            supervisor = module.Supervisor(Path('/bridge'), '3-4', None)
+            self.addCleanup(os.close, supervisor.event_read)
+            self.addCleanup(os.close, supervisor.event_write)
+            supervisor.start()
+            os.write(supervisor.event_write, b'ready\n')
+            supervisor.restart()
+            os.write(supervisor.event_write, b'ready\n')
+            self.assertTrue(supervisor.events())
+
     def test_sigmo_runs_as_user_with_network_and_raw_socket_capabilities(self):
         user = Mock(pw_uid=1000, pw_gid=1001, pw_name='tester', pw_dir='/home/tester')
         child = Mock(pid=43)

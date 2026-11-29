@@ -52,8 +52,13 @@ class BridgeRecoveryTest(unittest.TestCase):
             env = os.environ | {'PATH': str(bindir) + ':' + os.environ['PATH'],
                                 'PKEXEC_UID': '1000', 'TEST_WORKERS': str(log),
                                 'TEST_MODULES': str(root / 'modules')}
+            event_read, event_write = os.pipe()
+            os.set_blocking(event_read, False)
+            self.addCleanup(os.close, event_read)
+            self.addCleanup(os.close, event_write)
+            env['ZXIC_BRIDGE_EVENTS'] = str(event_write)
             process = subprocess.Popen([str(script), '3-4'], env=env, stdout=subprocess.PIPE,
-                                       stderr=subprocess.STDOUT, start_new_session=True)
+                                       stderr=subprocess.STDOUT, start_new_session=True, pass_fds=(event_write,))
             try:
                 def workers():
                     return log.read_text().splitlines() if log.exists() else []
@@ -80,6 +85,14 @@ class BridgeRecoveryTest(unittest.TestCase):
                 self.assertEqual(len(modules), 2)
                 self.assertTrue(modules[0].endswith('interface_number=4'))
                 self.assertTrue(modules[1].endswith('interface_number=3'))
+                deadline = time.monotonic() + 3
+                events = b''
+                while events.count(b'\n') < 3 and time.monotonic() < deadline:
+                    try:
+                        events += os.read(event_read, 4096)
+                    except BlockingIOError:
+                        time.sleep(0.05)
+                self.assertEqual(events.splitlines(), [b'ready', b'lost', b'ready'])
             finally:
                 process.terminate()
                 try:

@@ -17,6 +17,27 @@ class Supervisor:
         self.script, self.device, self.log = script, device, log
         self.sim_command = sim_command
         self.child = None
+        self.event_read, self.event_write = os.pipe()
+        os.set_blocking(self.event_read, False)
+        self.event_buffer = b''
+        self.ready = False
+        self.recovering = False
+
+    def events(self):
+        try:
+            self.event_buffer += os.read(self.event_read, 4096)
+        except BlockingIOError:
+            pass
+        lines = self.event_buffer.split(b'\n')
+        self.event_buffer = lines.pop()
+        recover = False
+        for event in lines:
+            if event == b'lost' and self.ready:
+                self.ready, self.recovering = False, True
+            elif event == b'ready':
+                self.ready = True
+                recover, self.recovering = recover or self.recovering, False
+        return recover and self.ready
 
     def status(self):
         return {'running': self.child is not None and self.child.poll() is None,
@@ -24,8 +45,10 @@ class Supervisor:
                 'exit_code': self.child.poll() if self.child is not None else None}
 
     def start(self):
+        env = os.environ | {'ZXIC_BRIDGE_EVENTS': str(self.event_write)}
         self.child = subprocess.Popen([str(self.script), self.device, '--sim-command', self.sim_command], stdout=self.log,
-                                      stderr=subprocess.STDOUT, start_new_session=True)
+                                      stderr=subprocess.STDOUT, start_new_session=True, env=env,
+                                      pass_fds=(self.event_write,))
         return self.status()
 
     def stop(self):
@@ -34,6 +57,9 @@ class Supervisor:
             self.child.wait(timeout=30)
 
     def restart(self):
+        self.events()
+        if self.ready:
+            self.ready, self.recovering = False, True
         self.stop()
         return self.start()
 
@@ -74,6 +100,16 @@ class SigmoSupervisor:
     def restart(self):
         self.stop()
         return self.start()
+
+
+def recover_sigmo(supervisor, sigmo, log):
+    if not supervisor.events() or sigmo is None or not sigmo.status()['running']:
+        return
+    try:
+        sigmo.restart()
+        print('桥接恢复后已重启受管理的 Sigmo。', file=log, flush=True)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        print(f'桥接恢复后重启 Sigmo 失败：{error}', file=log, flush=True)
 
 
 def main():
@@ -133,6 +169,7 @@ def main():
             supervisor.start()
             print(f'桥接管理器运行中；日志: {logpath}；按 Ctrl+C 停止。', flush=True)
             while not stopping:
+                recover_sigmo(supervisor, sigmo, log)
                 try:
                     connection, _ = server.accept()
                 except TimeoutError:
@@ -167,6 +204,8 @@ def main():
                 try:
                     supervisor.stop()
                 finally:
+                    os.close(supervisor.event_read)
+                    os.close(supervisor.event_write)
                     endpoint.unlink(missing_ok=True)
 
 

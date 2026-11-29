@@ -21,6 +21,11 @@ fi
 modprobe wwan
 loaded_interface=
 worker=
+bridge_event() {
+    if [ -n "${ZXIC_BRIDGE_EVENTS:-}" ]; then
+        printf '%s\n' "$1" > "/proc/self/fd/$ZXIC_BRIDGE_EVENTS"
+    fi
+}
 cleanup() {
     if [ -n "$worker" ]; then
         kill -TERM "$worker" 2>/dev/null || true
@@ -92,8 +97,10 @@ run_worker() {
         esac
     done
     echo "实验 QMI 端口: $port；按 Ctrl+C 停止并清理。"
+    bridge_event ready
     status=0
     wait "$worker" || status=$?
+    bridge_event lost
     worker=
     return "$status"
 }

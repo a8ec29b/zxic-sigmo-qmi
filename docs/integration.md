@@ -120,6 +120,8 @@ WDS 现在记录各客户端的 mux 绑定和 IP 协议族，允许 IPv4、IPv6 
 
 桥接管理器可选用 `--sigmo /绝对路径/到/sigmo` 接管测试用 Sigmo：`bridge-control.py sigmo-start`、`sigmo-stop`、`sigmo-restart` 和 `sigmo-status` 管理该进程。它以启动管理器的用户身份运行，能力边界保留 `CAP_NET_ADMIN` 和 `CAP_NET_RAW`，分别用于网卡配置和 IMS ESP 套接字；使用原用户 HOME 和数据库，监听本机 9527；日志写入用户运行时目录的 `zxic-sigmo.log`。原 Sigmo 进程需要先停止才能使用同一监听端口；管理器退出时会停止它启动的 Sigmo。
 
+桥接启动脚本通过管道通知管理器 QMI 端口已就绪或工作进程已退出。端口重新就绪后，管理器会重启当时仍在运行且由它管理的 Sigmo，以恢复旧 IMS 会话关闭超时后的使用；未由管理器启动或已停止的 Sigmo 不受影响。手动重启桥接也会触发此恢复。事件顺序和工作进程重建已在模拟环境验证，真实 USB 拔插及 IMS 自动恢复尚未重新实测；正在运行的旧管理器需重新启动后才会使用这一逻辑。
+
 当前测试棒的 `ZEMSCIQ=1` 报告中，小区 ID、跟踪区和 PCI 与 `CEREG` 和厂商状态一致，第八项为 39148，落在同时报告的 LTE 40 频段范围内；据此实验性地将该项作为服务小区 EARFCN 提供给 QMI NAS，且只在小区 ID、跟踪区和注册状态吻合时提供。其他固件与频段仍需验证字段语义。当时 Sigmo 从“缺少 EARFCN”继续进入 IMS 客户端初始化；WDS Start Network 已在后续实验中实现。
 
 WDA Get/Set Data Format 对应内核数据接口的实际模式，支持 raw-IP 和单帧 QMAP；设备口已打开或仍有 mux 时拒绝切换。已通过真实 QMI 端口验证 raw-IP → QMAP → raw-IP 和存在 mux 时的拒绝。该状态只控制桥的数据格式，不表示棒子上有 QMI 或承载已连接。Sigmo 需要网络管理权限来启用和配置接口，当前普通用户启动的 Sigmo 进程没有 `CAP_NET_ADMIN`。`wwan-go` 普通 QMI 数据连接对部分非 embedded 端点可直接使用网卡，但不能据此认为该 Sigmo 版本的 VoLTE 会走相同路径。
