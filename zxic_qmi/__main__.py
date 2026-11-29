@@ -1,5 +1,6 @@
 import argparse
 import json
+import logging
 import os
 from pathlib import Path
 import select
@@ -27,7 +28,7 @@ def main():
     parser.add_argument('--bridge', default='/dev/zxic-qmi-bridge')
     parser.add_argument('--wms-db', default='state/wms.sqlite3')
     parser.add_argument('--auth-db', default='state/auth.sqlite3')
-    parser.add_argument('--sim-command', choices=('zsim', 'zsim-quoted', 'csim', 'csim-quoted'), default='zsim',
+    parser.add_argument('--sim-command', choices=('zsim', 'zsim-quoted', 'csim', 'csim-quoted', 'auto'), default='zsim',
                         help='SIM APDU command and quoting format; CSIM modes are experimental')
     parser.add_argument('--experimental-ussd', action='store_true', help='enable unverified QMI Voice USSD translation')
     parser.add_argument('--experimental-ims-relay', type=Path, help='JSON configuration for the ADB IMS relay')
@@ -37,6 +38,13 @@ def main():
         at.start_atr_notifications()
         os.makedirs(os.path.dirname(os.path.abspath(args.auth_db)), exist_ok=True)
         uim, dms, nas = UIM(at, args.auth_db, args.sim_command), DMS(at), NAS(at)
+        if args.sim_command == 'auto':
+            try:
+                uim.detect_sim_command()
+            except Exception as error:
+                logging.error('SIM 命令探测停止: %s', error)
+                uim.shutdown()
+                raise SystemExit(78) from error
         cat = CAT(uim)
         uim.on_card_change = cat.card_changed
         os.makedirs(os.path.dirname(os.path.abspath(args.wms_db)), exist_ok=True)

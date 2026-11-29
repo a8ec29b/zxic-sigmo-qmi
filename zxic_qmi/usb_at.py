@@ -14,6 +14,10 @@ usb.libusb_release_interface.argtypes = [ptr,c.c_int]
 usb.libusb_close.argtypes = [ptr]; usb.libusb_exit.argtypes = [ptr]
 usb.libusb_bulk_transfer.argtypes = [ptr,c.c_ubyte,ptr,c.c_int,c.POINTER(c.c_int),c.c_uint]
 
+class ATCommandError(RuntimeError):
+    """The modem explicitly rejected an AT command."""
+
+
 class USBAT:
     def __init__(self, device):
         self.path=pathlib.Path('/sys/bus/usb/devices')/device; self.ctx=ptr(); self.handle=ptr(); self.channel=0; self.lock=threading.Lock(); self.port=3 if (self.path/'idProduct').read_text().strip() == '0536' else 4
@@ -112,9 +116,11 @@ class USBAT:
         out=b''; deadline=time.monotonic()+timeout
         while time.monotonic()<deadline:
             out+=self.read(500)
-            if b'\r\nOK\r\n' in out or b'ERROR' in out: break
+            if re.search(rb'(?:^|\r?\n)(?:OK|ERROR|\+(?:CME|CMS) ERROR(?::[^\r\n]*)?)\r?\n', out): break
         text=out.decode('ascii','replace')
-        if 'ERROR' in text or '\r\nOK\r\n' not in text: raise RuntimeError('设备命令失败：'+text.strip())
+        if re.search(r'(?:^|\r?\n)(?:ERROR|\+(?:CME|CMS) ERROR(?::[^\r\n]*)?)\r?\n', text):
+            raise ATCommandError('设备命令失败：'+text.strip())
+        if not re.search(r'(?:^|\r?\n)OK\r?\n', text): raise RuntimeError('设备命令失败：'+text.strip())
         return text
     def _at_pdu(self, command, pdu):
         def write(data):

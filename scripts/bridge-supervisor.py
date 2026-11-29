@@ -115,7 +115,7 @@ def recover_sigmo(supervisor, sigmo, log):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('device', help='USB 设备名')
-    parser.add_argument('--sim-command', choices=('zsim', 'zsim-quoted', 'csim', 'csim-quoted'), default='zsim')
+    parser.add_argument('--sim-command', choices=('zsim', 'zsim-quoted', 'csim', 'csim-quoted', 'auto'), default='zsim')
     parser.add_argument('--sigmo', type=Path, help='Sigmo 可执行文件；允许通过管理器启动并授予网络管理能力')
     args = parser.parse_args()
     if os.geteuid() != 0 or 'PKEXEC_UID' not in os.environ:

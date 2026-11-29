@@ -446,6 +446,35 @@ class AuthenticateTest(unittest.TestCase):
                 self.assertEqual(at.commands, [expected])
                 uim.shutdown()
 
+    def test_auto_detect_only_falls_back_after_explicit_at_rejection(self):
+        from zxic_qmi.usb_at import ATCommandError
+
+        class ProbeAT:
+            def __init__(self, replies):
+                self.replies = iter(replies)
+                self.commands = []
+            def at(self, command):
+                self.commands.append(command)
+                reply = next(self.replies)
+                if isinstance(reply, Exception):
+                    raise reply
+                return reply
+
+        at = ProbeAT([ATCommandError('ERROR'), ATCommandError('ERROR'), '+CSIM: 4,"6104"\r\nOK\r\n'])
+        uim = UIM(at, sim_command='auto')
+        self.assertEqual(uim.detect_sim_command(), 'csim')
+        self.assertEqual(at.commands, ['AT+ZSIM=14,00A40000023F00,0', 'AT+ZSIM=14,"00A40000023F00",0', 'AT+CSIM=14,00A40000023F00'])
+        uim.shutdown()
+
+        for reply in (RuntimeError('timeout'), '+ZSIM: malformed\r\nOK\r\n', '+ZSIM: 4,"6A82",0\r\nOK\r\n'):
+            with self.subTest(reply=reply):
+                at = ProbeAT([reply])
+                uim = UIM(at, sim_command='auto')
+                with self.assertRaises(RuntimeError):
+                    uim.detect_sim_command()
+                self.assertEqual(len(at.commands), 1)
+                uim.shutdown()
+
     def test_failed_transport_is_not_replayed_after_restart(self):
         class FailedAT(FakeAT):
             def at(self, command):

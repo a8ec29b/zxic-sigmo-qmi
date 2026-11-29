@@ -8,6 +8,8 @@ import threading
 import time
 from contextlib import contextmanager
 
+from .usb_at import ATCommandError
+
 
 class Unsupported(Exception):
     pass
@@ -64,6 +66,22 @@ class UIM:
         self.on_card_change = None
         self.auth_db = sqlite3.connect(auth_database)
         self.auth_db.execute('CREATE TABLE IF NOT EXISTS attempts (digest BLOB PRIMARY KEY)')
+
+    def detect_sim_command(self):
+        """Probe a fixed SELECT MF before the QMI endpoint starts serving requests."""
+        command = bytes.fromhex('00A40000023F00')
+        request = {0x10: b'\x00', 0x02: len(command).to_bytes(2, 'little') + command}
+        for mode in ('zsim', 'zsim-quoted', 'csim', 'csim-quoted'):
+            self.sim_command = mode
+            try:
+                response = self.send(request)[0][1][2:]
+            except ATCommandError:
+                continue
+            if response[-2:] == b'\x90\x00' or response[-2] in (0x61, 0x9f, 0x91):
+                logging.warning('SIM 命令探测选择 %s；逻辑通道及其他功能仍需验证', mode)
+                return mode
+            raise RuntimeError('SIM 命令探测的 SELECT MF 未成功: ' + response[-2:].hex().upper())
+        raise RuntimeError('SIM 命令探测失败：所有格式均被设备拒绝')
 
     def register_events(self, client, tlvs):
         mask = tlvs[1]

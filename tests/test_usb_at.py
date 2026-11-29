@@ -5,7 +5,7 @@ from contextlib import redirect_stdout
 from io import StringIO
 from unittest.mock import patch
 
-from zxic_qmi.usb_at import USBAT
+from zxic_qmi.usb_at import ATCommandError, USBAT
 
 
 class ATWriteTest(unittest.TestCase):
@@ -33,6 +33,23 @@ class ATWriteTest(unittest.TestCase):
             self.assertEqual(at._at('AT'), '\r\nOK\r\n')
             transfer.assert_called_once()
             read.assert_called_once()
+
+    def test_terminal_error_is_distinguished_from_timeout(self):
+        at = object.__new__(USBAT)
+        at.handle, at.port = None, 4
+        def full_write(_handle, _port, _wire, length, count, _timeout):
+            ctypes.cast(count, ctypes.POINTER(ctypes.c_int))[0] = length
+            return 0
+        with patch('zxic_qmi.usb_at.usb.libusb_bulk_transfer', side_effect=full_write):
+            with patch.object(at, 'read', return_value=b'\r\n+CME ERROR: 15\r\n'):
+                with self.assertRaises(ATCommandError):
+                    at._at('AT')
+            with patch.object(at, 'read', return_value=b''):
+                with self.assertRaises(RuntimeError) as caught:
+                    at._at('AT', timeout=0)
+                self.assertNotIsInstance(caught.exception, ATCommandError)
+            with patch.object(at, 'read', return_value=b'\r\n+NOTICE: ERROR status\r\n\r\nOK\r\n'):
+                self.assertIn('OK', at._at('AT'))
 
 
 class ATRTest(unittest.TestCase):

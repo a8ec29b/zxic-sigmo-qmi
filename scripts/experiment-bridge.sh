@@ -16,7 +16,7 @@ if [ "$#" -eq 2 ]; then
         echo "不支持的参数: $1" >&2
         exit 2
     fi
-    case "$2" in zsim|zsim-quoted|csim|csim-quoted) ;; *) echo "不支持的 SIM 命令格式: $2" >&2; exit 2 ;; esac
+    case "$2" in zsim|zsim-quoted|csim|csim-quoted|auto) ;; *) echo "不支持的 SIM 命令格式: $2" >&2; exit 2 ;; esac
 fi
 modprobe wwan
 loaded_interface=
@@ -50,9 +50,10 @@ run_worker() {
     attempt=0
     while [ "$attempt" -lt 100 ]; do
         if ! kill -0 "$worker" 2>/dev/null; then
-            wait "$worker" || true
+            status=0
+            wait "$worker" || status=$?
             worker=
-            return 1
+            return "$status"
         fi
         for entry in /sys/class/wwan/*qmi*; do
             [ -e "$entry" ] || continue
@@ -125,6 +126,10 @@ while :; do
     fi
     status=0
     run_worker "$@" || status=$?
+    if [ "$status" -eq 78 ]; then
+        echo "SIM 命令探测已停止；请检查设备后手动重启。" >&2
+        exit "$status"
+    fi
     echo "桥接进程已退出（$status）；等待设备后重试。" >&2
     sleep 5
 done
