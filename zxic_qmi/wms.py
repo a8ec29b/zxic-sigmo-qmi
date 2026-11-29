@@ -224,6 +224,25 @@ class WMS:
                 raise RuntimeError('unsupported SMS read response')
             pdu = bytes.fromhex(match.group(2))
             return [(1, bytes([TAGS[int(match.group(1))], 6]) + struct.pack('<H', len(pdu)) + pdu)]
+        if message == 0x23:
+            reference = tlvs[1]
+            if len(reference) != 6:
+                raise Malformed()
+            storage = _storage(reference[:1])
+            _mode(tlvs, 0x10)
+            if set(tlvs) - {1, 0x10}:
+                raise Unsupported()
+            tag = reference[5]
+            if tag not in TAGS.values():
+                raise Malformed()
+            if storage == 0:
+                raise Unsupported()
+            index = int.from_bytes(reference[1:5], 'little')
+            with self.db:
+                updated = self.db.execute('UPDATE messages SET tag = ? WHERE id = ? AND iccid = ?', (tag, index, self._identity()))
+            if not updated.rowcount:
+                raise RuntimeError('SMS not found')
+            return []
         if message == 0x24:
             storage = _storage(tlvs[1])
             _mode(tlvs, 0x12)

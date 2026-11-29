@@ -88,6 +88,19 @@ class WMSTest(unittest.TestCase):
         self.assertEqual(self.send(0x24, [(1, b'\x01'), (0x10, index)])[2], b'\0\0\0\0')
         self.assertEqual(self.send(0x31, [(1, b'\x01')])[1], struct.pack('<I', 0))
 
+    def test_modify_virtual_message_tag_is_scoped_to_current_sim(self):
+        self.send(1, [(0x10, b'\x01')])
+        self.at.sms_event(('direct', bytes.fromhex('00010203')))
+        frame, = self.wms.process_notifications()
+        reference = response(frame)[0x10]
+        self.identity = b'abcdefghij'
+        self.assertEqual(self.send(0x23, [(1, reference + b'\x00'), (0x10, b'\x01')])[2], struct.pack('<HH', 1, 3))
+        self.identity = b'1234567890'
+        self.assertEqual(self.send(0x23, [(1, reference + b'\x00'), (0x10, b'\x01')])[2], b'\0\0\0\0')
+        self.assertEqual(self.send(0x22, [(1, reference)])[1], bytes.fromhex('0006040000010203'))
+        self.assertEqual(self.send(0x31, [(1, b'\x01'), (0x10, b'\x00')])[1], struct.pack('<I', 1) + reference[1:] + b'\x00')
+        self.assertEqual(self.send(0x23, [(1, b'\x00' + reference[1:] + b'\x00')])[2], struct.pack('<HH', 1, 94))
+
     def test_sim_store_writes_sent_and_unsent_pdu(self):
         pdu = bytes.fromhex('0011000A9121436587090000AA0141')
         raw = b'\x00\x06' + struct.pack('<H', len(pdu)) + pdu
