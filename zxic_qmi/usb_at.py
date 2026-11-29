@@ -73,6 +73,8 @@ class USBAT:
                 self.sms_event(('stored', line.decode('ascii')))
             if line.startswith(b'+CUSD:') and self.ussd_event:
                 self.ussd_event(line.decode('ascii', 'replace'))
+            if line.startswith(b'+ZREFRESHIND:'):
+                print('疑似 SIM 刷新通知：' + line.decode('ascii', 'replace'), flush=True)
             if line.strip().startswith((b'+ZUPCI:', b'+ZUEND:')) and self.stk_event:
                 self.stk_event(line.strip().decode('ascii'))
             match=re.fullmatch(rb'\s*\+ZCARDATR:\s*(?:[01]\s*,\s*)?"([0-9a-fA-F]+)"\s*',line)

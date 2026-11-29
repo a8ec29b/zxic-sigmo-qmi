@@ -145,6 +145,16 @@ class ATRTest(unittest.TestCase):
         at._observe(b'020304\r\n+CMTI: "SM",7\r\n')
         self.assertEqual(events, [('direct', bytes.fromhex('0001020304')), ('stored', '+CMTI: "SM",7')])
 
+    def test_vendor_refresh_notification_survives_split_usb_reads(self):
+        at = object.__new__(USBAT)
+        at.lines, at.stk_event, at.sms_pending = b'', None, False
+        at.sms_event = None
+        output = StringIO()
+        with redirect_stdout(output):
+            at._observe(b'\r\n+ZREFRESH')
+            at._observe(b'IND: 1,2\r\n')
+        self.assertEqual(output.getvalue(), '疑似 SIM 刷新通知：+ZREFRESHIND: 1,2\n')
+
 
 if __name__ == '__main__':
     unittest.main()
