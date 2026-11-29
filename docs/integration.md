@@ -36,6 +36,10 @@ WMS 的 SIM 存储通过 `CMGF`、`CPMS="SM"`、`CMGL`、`CMGR` 和 `CMGD` 访�
 
 旧 IMS 的自启动使用 NV `path_sh` 指向可写目录内的 `global.sh`，而 `/etc/rc` 直接启动 `zte_ufi`。现有证据不能证明该 hook 在厂商进程启动之前执行，也不能把它当作可安全阻止厂商进程启动的方案；需要先查明启动顺序和独立恢复入口，避免依赖被禁用的进程执行回滚。
 
+当前固件的 `/etc/inittab` 以 `sysinit` 执行 `/etc/rc`；该脚本直接后台启动 `zte_ufi`，随后在 `usb_modetype` 不为 `user` 时启动 `adbd`，同时还存在 `amt` 分支单独启动 `adbd`。这说明 ADB 进程的启动命令不写在 `zte_ufi` 子进程中，但不能证明停用 `zte_ufi` 后 USB gadget 初始化和 ADB 通信仍能工作，也不能保证其他固件或启动模式提供 ADB。运行中的 `adbd` 和 `zte_ufi` 确为不同进程。`/etc/rc` 位于只读 squashfs 根分区，不能通过修改可写的 `path_sh` 来直接替换这一启动命令。开机禁用设计需先确定实际启动切入点和不依赖被替换服务的恢复通道，再验证断电重启后的恢复；当前没有修改启动脚本、分区或 NV。
+
+只读检查时，`nv getro usb_modetype` 为 `debug`，`path_sh` 指向旧 IMS 的目录；多个 `/sbin` 网络脚本在运行时读取 `path_sh` 并加载其中的 `global.sh`。因此该 hook 的触发取决于这些脚本被调用，不能将其当作独立于厂商网络初始化的早期开机入口。
+
 对上文记录的当前 `zte_ufi` 版本进一步静态分析发现，初始化时读取 `need_support_sms`，当值不是 `no` 时设置内部标志；随后依据该标志向内部模块发送初始化消息。当前未观察到独立的 `zte_isms` 进程。该证据支持将此开关作为后续隔离实验的候选，但还不能证明它控制所有短信接收和删除路径，也没有修改设备开关。
 
 2026-11-29 通过桥接管理器加载 ICCID 短信归属修复后，设备数据库已增加 `iccid` 列，Sigmo 重新读到当前 SIM，空短信列表正常返回。桥重启后 Sigmo 的旧 IMS 会话关闭超时，新 Wi-Fi Calling 隧道等待注册位置；重启 Sigmo 后收到 IMS registered，自动恢复仍待修复。此次没有真实短信或换卡验证。
