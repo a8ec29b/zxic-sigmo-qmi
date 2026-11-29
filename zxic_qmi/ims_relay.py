@@ -28,17 +28,17 @@ class IMSRelay:
 
     def start(self, mux):
         contexts = active_runtime_contexts(self.at, 'ims')
-        if len(contexts) != 1:
+        if len({definition.cid for definition, _ in contexts}) != 1:
             raise RuntimeError('expected one active IMS PDP')
-        definition, context = contexts[0]
         proc = subprocess.run(self.adb + ['shell', 'cat', '/proc/net/if_inet6'], check=True,
                               capture_output=True, text=True, timeout=5).stdout
         names = {line.split()[-1] for line in proc.splitlines() if line.split()}
-        matches = [(name, address) for name in names
+        matches = [(definition, context, name, address)
+                   for definition, context in contexts for name in names
                    if (address := ipv6_interface(context, name, proc)) is not None]
         if len(matches) != 1:
             raise RuntimeError('cannot uniquely match IMS PDP to device interface')
-        interface, self.local = matches[0]
+        definition, context, interface, self.local = matches[0]
         self.context = context
         self.cid = definition.cid
         deploy = Path(__file__).resolve().parent.parent / 'scripts/deploy-ims-relay.sh'
