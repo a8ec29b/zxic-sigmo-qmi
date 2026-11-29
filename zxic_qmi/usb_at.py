@@ -108,7 +108,7 @@ class USBAT:
     def _at(self,command,timeout=10):
         wire=c.create_string_buffer((command+'\r').encode()); n=c.c_int()
         rc=usb.libusb_bulk_transfer(self.handle,self.port,wire,len(wire)-1,c.byref(n),2000)
-        if rc: raise RuntimeError('USB 写入失败：'+str(rc))
+        if rc or n.value != len(wire)-1: raise RuntimeError(f'USB 写入失败：{rc}，已写入 {n.value}/{len(wire)-1} 字节')
         out=b''; deadline=time.monotonic()+timeout
         while time.monotonic()<deadline:
             out+=self.read(500)

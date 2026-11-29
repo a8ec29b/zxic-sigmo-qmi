@@ -1,10 +1,38 @@
 import unittest
 import threading
+import ctypes
 from contextlib import redirect_stdout
 from io import StringIO
 from unittest.mock import patch
 
 from zxic_qmi.usb_at import USBAT
+
+
+class ATWriteTest(unittest.TestCase):
+    def test_short_write_fails_without_reading_or_retrying(self):
+        at = object.__new__(USBAT)
+        at.handle, at.port = None, 4
+        with patch.object(at, 'read') as read, patch('zxic_qmi.usb_at.usb.libusb_bulk_transfer') as transfer:
+            def short_write(_handle, _port, _wire, length, count, _timeout):
+                ctypes.cast(count, ctypes.POINTER(ctypes.c_int))[0] = length - 1
+                return 0
+            transfer.side_effect = short_write
+            with self.assertRaisesRegex(RuntimeError, '已写入 2/3 字节'):
+                at._at('AT')
+            transfer.assert_called_once()
+            read.assert_not_called()
+
+    def test_full_write_reads_response(self):
+        at = object.__new__(USBAT)
+        at.handle, at.port = None, 4
+        with patch.object(at, 'read', return_value=b'\r\nOK\r\n') as read, patch('zxic_qmi.usb_at.usb.libusb_bulk_transfer') as transfer:
+            def full_write(_handle, _port, _wire, length, count, _timeout):
+                ctypes.cast(count, ctypes.POINTER(ctypes.c_int))[0] = length
+                return 0
+            transfer.side_effect = full_write
+            self.assertEqual(at._at('AT'), '\r\nOK\r\n')
+            transfer.assert_called_once()
+            read.assert_called_once()
 
 
 class ATRTest(unittest.TestCase):
