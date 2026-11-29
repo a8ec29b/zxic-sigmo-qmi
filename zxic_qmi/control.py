@@ -5,10 +5,11 @@ from .uim import Malformed, Unsupported, _one
 
 
 class Control:
-    def __init__(self, cat=None, wms=None, voice=None, wds=None, wda=None, uim=None):
+    def __init__(self, cat=None, wms=None, voice=None, wds=None, wda=None, uim=None, nas=None):
         self.clients = {2: set(), 3: set(), 11: set()}
         self.cat = cat
         self.uim = uim
+        self.nas = nas
         self.wms = wms
         self.voice = voice
         self.wds = wds
@@ -41,6 +42,8 @@ class Control:
             if len(value) != 2 or value[0] not in self.clients or value[1] not in self.clients[value[0]]:
                 raise Malformed()
             self.clients[value[0]].remove(value[1])
+            if value[0] == 3 and self.nas is not None:
+                self.nas.release(value[1])
             if value[0] == 11 and self.uim is not None:
                 self.uim.release(value[1])
             if value[0] == 10 and self.cat.client == value[1]:

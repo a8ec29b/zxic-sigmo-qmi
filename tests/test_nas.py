@@ -3,6 +3,8 @@ import unittest
 
 from zxic_qmi.nas import NAS
 from zxic_qmi.qmux import translate
+from zxic_qmi.control import Control
+from zxic_qmi.uim import Unsupported
 from test_uim import decode_response
 
 
@@ -21,6 +23,51 @@ class FakeAT:
 
 
 class NASTest(unittest.TestCase):
+    def test_serving_indications_follow_changes_and_client_lifetime(self):
+        at = FakeAT('+CEREG: 2,2\r\nOK', '+CGATT: 0\r\nOK')
+        nas = NAS(at)
+        control = Control(nas=nas)
+        control.clients[3].update({1, 2})
+        nas.register_events(1, {0x13: b'\1'})
+        nas.register_events(2, {0x13: b'\1'})
+        first = nas.poll_events(0)
+        self.assertEqual([frame[5] for frame in first], [1, 2])
+        self.assertEqual(nas.poll_events(5), [])
+        at.responses['AT+CEREG?'] = '+CEREG: 2,5,"1234","1234567",7\r\nOK'
+        at.responses['AT+CGATT?'] = '+CGATT: 1\r\nOK'
+        at.responses['AT+COPS?'] = '+COPS: 0,2,"310001",7\r\nOK'
+        changed = nas.poll_events(10)
+        self.assertEqual(len(changed), 2)
+        frame = changed[0]
+        self.assertEqual(frame[3:6], b'\x80\x03\x01')
+        self.assertEqual(frame[6:13], struct.pack('<BHHH', 4, 0, 0x24, len(frame) - 13))
+        payload = frame[13:]
+        fields = {}
+        while payload:
+            tag, size = struct.unpack_from('<BH', payload)
+            fields[tag], payload = payload[3:3 + size], payload[3 + size:]
+        self.assertEqual(fields[1], bytes([1, 0, 1, 2, 1, 8]))
+        self.assertEqual(fields[0x1e], struct.pack('<I', 0x1234567))
+        self.assertEqual(fields[0x25], struct.pack('<H', 0x1234))
+        self.assertEqual(fields[0x29], struct.pack('<HHB', 310, 1, 1))
+        control.request(0x23, {1: b'\x03\x01'})
+        nas.register_events(2, {0x13: b'\0'})
+        self.assertEqual(nas.clients, set())
+        self.assertEqual(nas.poll_events(15), [])
+        with self.assertRaises(Unsupported):
+            nas.register_events(1, {0x19: b'\1'})
+
+    def test_serving_poll_failure_does_not_emit_a_false_change(self):
+        at = FakeAT('+CEREG: 2,2\r\nOK', '+CGATT: 0\r\nOK')
+        nas = NAS(at)
+        nas.register_events(1, {0x13: b'\1'})
+        self.assertEqual(len(nas.poll_events(0)), 1)
+        at.responses['AT+CEREG?'] = 'ERROR'
+        with self.assertLogs(level='WARNING'):
+            self.assertEqual(nas.poll_events(5), [])
+        at.responses['AT+CEREG?'] = '+CEREG: 2,2\r\nOK'
+        self.assertEqual(nas.poll_events(10), [])
+
     def test_system_info_reports_known_lte_data_without_inventing_vops(self):
         at = FakeAT('+CEREG: 2,1,"59AC","04309168",7,0\r\nOK', '+CGATT: 1\r\nOK')
         values = dict(NAS(at).request(0x4D, {}))

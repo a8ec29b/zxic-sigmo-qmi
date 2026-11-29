@@ -55,7 +55,8 @@ def translate(frame, uim, dms=None, control=None, nas=None, cat=None, wms=None, 
             values = (uim.register_events(request.client, request.tlvs) if request.message == 0x2E
                       else uim.request(request.message, request.tlvs))
         elif request.service == 0x03 and nas is not None:
-            values = nas.request(request.message, request.tlvs)
+            values = (nas.register_events(request.client, request.tlvs) if request.message == 0x03
+                      else nas.request(request.message, request.tlvs))
         elif request.service == 0x02 and dms is not None:
             values = dms.request(request.message, request.tlvs)
         elif request.service == 0x0A and cat is not None:

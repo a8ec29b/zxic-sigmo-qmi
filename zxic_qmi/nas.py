@@ -1,9 +1,11 @@
 """Selected QMI NAS queries backed by AT."""
 import csv
+import logging
+import time
 import re
 import struct
 
-from .uim import Unsupported
+from .uim import Malformed, Unsupported, _one
 
 
 def _registration(response, prefix):
@@ -16,6 +18,47 @@ def _registration(response, prefix):
 class NAS:
     def __init__(self, at):
         self.at = at
+        self.clients = set()
+        self.last_serving = None
+        self.next_poll = 0
+
+    def register_events(self, client, tlvs):
+        if set(tlvs) != {0x13}:
+            raise Unsupported()
+        enabled = _one(tlvs[0x13])
+        if enabled not in (0, 1):
+            raise Malformed()
+        if enabled:
+            self.clients.add(client)
+        else:
+            self.release(client)
+        return []
+
+    def release(self, client):
+        self.clients.discard(client)
+        if not self.clients:
+            self.last_serving = None
+            self.next_poll = 0
+
+    def poll_events(self, now=None):
+        now = time.monotonic() if now is None else now
+        if not self.clients or now < self.next_poll:
+            return []
+        self.next_poll = now + 5
+        try:
+            values = self.request(0x24, {})
+        except (RuntimeError, ValueError, Unsupported) as error:
+            logging.warning('cannot poll NAS serving system: %s', error)
+            return []
+        if values == self.last_serving:
+            return []
+        self.last_serving = values
+        indication_tags = {0x1c: 0x1d, 0x1d: 0x1e, 0x24: 0x25, 0x27: 0x29}
+        payload = b''.join(struct.pack('<BH', indication_tags.get(tag, tag), len(value)) + value
+                           for tag, value in values)
+        body = struct.pack('<BHHH', 4, 0, 0x24, len(payload)) + payload
+        return [struct.pack('<BHBBB', 1, len(body) + 5, 0x80, 3, client) + body
+                for client in sorted(self.clients)]
 
     def request(self, message, tlvs):
         if message == 0x4D:

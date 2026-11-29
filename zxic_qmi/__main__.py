@@ -52,7 +52,7 @@ def main():
             serial = (at.path / 'serial').read_text().strip()
             relay_factory = lambda: IMSRelay(at, serial, config['host'], config['peer'], config['port'])
         wds = WDS(at, wda, relay_factory)
-        control = Control(cat, wms, voice, wds, wda, uim)
+        control = Control(cat, wms, voice, wds, wda, uim, nas)
         scan = NetworkScan(args.device)
         dispatcher = Dispatcher(uim, dms, control, nas, cat=cat, wms=wms, scan=scan, voice=voice, wds=wds, wda=wda)
         try:
@@ -70,6 +70,8 @@ def main():
                     if dispatcher.pending is None:
                         cat.poll()
                         for indication in uim.poll_events():
+                            os.write(bridge.fileno(), indication)
+                        for indication in nas.poll_events():
                             os.write(bridge.fileno(), indication)
                         for indication in wds.poll_events():
                             os.write(bridge.fileno(), indication)
