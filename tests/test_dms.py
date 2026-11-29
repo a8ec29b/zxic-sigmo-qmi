@@ -34,6 +34,25 @@ class DMSTest(unittest.TestCase):
         self.assertEqual(values[0x11], b'123456789012345')
         self.assertEqual(at.commands, ['AT+CGSN'])
 
+    def test_subscriber_number_uses_voice_entry(self):
+        at = FakeAT('+CNUM: "fax","555000",129,,5\r\n'
+                    '+CNUM: "main","6421123456",145,,4\r\nOK\r\n')
+        values = decode_response(translate(dms_request(0x2C), None, DMS(at)))[2]
+        self.assertEqual(values[1], b'+6421123456')
+        self.assertEqual(at.commands, ['AT+CNUM'])
+
+    def test_subscriber_number_absent_ambiguous_and_unsupported(self):
+        from zxic_qmi.usb_at import ATCommandError
+
+        for response in ('OK\r\n', '+CNUM: ,"123",129\r\n+CNUM: ,"456",129\r\nOK\r\n'):
+            values = decode_response(translate(dms_request(0x2C), None, DMS(FakeAT(response))))[2]
+            self.assertEqual(values[1], b'')
+        class UnsupportedAT:
+            def at(self, command):
+                raise ATCommandError('ERROR')
+        values = decode_response(translate(dms_request(0x2C), None, DMS(UnsupportedAT())))[2]
+        self.assertEqual(values[1], b'')
+
     def test_operating_mode_maps_radio_off(self):
         at = FakeAT('\r\n+CFUN: 4\r\n\r\nOK\r\n')
         values = decode_response(translate(dms_request(0x2D), None, DMS(at)))[2]

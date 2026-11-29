@@ -1,8 +1,10 @@
 """QMI DMS identity and operating-mode queries backed by AT."""
+import csv
 import re
 import struct
 
 from .uim import Unsupported, _one
+from .usb_at import ATCommandError
 
 
 class DMS:
@@ -32,7 +34,31 @@ class DMS:
                 raise RuntimeError('missing AT identity response')
             return [(tag, match.group(1).strip().encode('ascii'))]
         if message == 0x2C:
-            return [(0x01, b'')]
+            try:
+                response = self.at.at('AT+CNUM')
+            except ATCommandError:
+                return [(0x01, b'')]
+            numbers = {True: set(), False: set()}
+            for line in response.splitlines():
+                if not line.strip().startswith('+CNUM:'):
+                    continue
+                fields = next(csv.reader([line.split(':', 1)[1].strip()], skipinitialspace=True, strict=True))
+                if len(fields) < 3:
+                    raise RuntimeError('invalid AT subscriber number response')
+                number = fields[1].strip()
+                if not number:
+                    continue
+                if not re.fullmatch(r'\+?[0-9]+', number):
+                    raise RuntimeError('invalid AT subscriber number')
+                number_type = int(fields[2].strip())
+                if number_type == 145 and not number.startswith('+'):
+                    number = '+' + number
+                service = fields[4].strip() if len(fields) > 4 else ''
+                if service in ('', '4'):
+                    numbers[service == '4'].add(number)
+            candidates = numbers[True] or numbers[False]
+            number = next(iter(candidates)) if len(candidates) == 1 else ''
+            return [(0x01, number.encode('ascii'))]
         if message == 0x2D:
             response = self.at.at('AT+CFUN?')
             match = re.search(r'\+CFUN:\s*(\d+)', response)
