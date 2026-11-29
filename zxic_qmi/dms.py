@@ -34,6 +34,8 @@ class DMS:
                 raise RuntimeError('missing AT identity response')
             return [(tag, match.group(1).strip().encode('ascii'))]
         if message == 0x2C:
+            return [(0x01, b'')]
+        if message == 0x24:
             try:
                 response = self.at.at('AT+CNUM')
             except ATCommandError:
