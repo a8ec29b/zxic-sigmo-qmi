@@ -46,10 +46,13 @@ def _messages(response):
 
 
 class WMS:
-    def __init__(self, at, database=':memory:'):
+    def __init__(self, at, database=':memory:', sim_identity=None):
         self.at = at
+        self.sim_identity = sim_identity
         self.db = sqlite3.connect(database)
-        self.db.execute('CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY AUTOINCREMENT, tag INTEGER NOT NULL, pdu BLOB NOT NULL)')
+        self.db.execute('CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY AUTOINCREMENT, tag INTEGER NOT NULL, pdu BLOB NOT NULL, iccid BLOB)')
+        if 'iccid' not in {column[1] for column in self.db.execute('PRAGMA table_info(messages)')}:
+            self.db.execute('ALTER TABLE messages ADD COLUMN iccid BLOB')
         self.notifications = queue.SimpleQueue()
         self.at.sms_event = self.notifications.put
         self.clients = set()
@@ -72,9 +75,15 @@ class WMS:
         finally:
             self.db.close()
 
-    def _store(self, tag, pdu):
+    def _identity(self):
+        identity = self.sim_identity() if self.sim_identity else None
+        if not identity:
+            raise RuntimeError('SIM identity unavailable for device SMS storage')
+        return identity
+
+    def _store(self, tag, pdu, identity):
         with self.db:
-            return self.db.execute('INSERT INTO messages (tag, pdu) VALUES (?, ?)', (tag, pdu)).lastrowid
+            return self.db.execute('INSERT INTO messages (tag, pdu, iccid) VALUES (?, ?, ?)', (tag, pdu, identity)).lastrowid
 
     def process_notifications(self):
         result = []
@@ -84,7 +93,13 @@ class WMS:
                 if not value or len(value) <= value[0] + 1:
                     logging.warning('invalid direct SMS PDU')
                     continue
-                data = struct.pack('<BI', 1, self._store(1, value))
+                try:
+                    identity = self._identity()
+                except RuntimeError as error:
+                    logging.warning('cannot associate received SMS with a SIM: %s', error)
+                    self._store(1, value, None)
+                    continue
+                data = struct.pack('<BI', 1, self._store(1, value, identity))
                 tag = 0x10
             else:
                 match = re.fullmatch(r'\+CMTI:\s*"(SM|ME)"\s*,\s*(\d+)', value)
@@ -161,7 +176,7 @@ class WMS:
                 raise Malformed()
             pdu = value[4:]
             if storage == 1:
-                return [(1, struct.pack('<I', self._store(tag, pdu)))]
+                return [(1, struct.pack('<I', self._store(tag, pdu, self._identity())))]
             if tag not in (2, 3):
                 raise Unsupported()
             length = _tpdu_length(pdu)
@@ -178,7 +193,7 @@ class WMS:
             _mode(tlvs, 0x11)
             tag = _one(tlvs[0x10]) if 0x10 in tlvs else None
             if storage == 1:
-                messages = self.db.execute('SELECT id, tag FROM messages ORDER BY id').fetchall()
+                messages = self.db.execute('SELECT id, tag FROM messages WHERE iccid = ? ORDER BY id', (self._identity(),)).fetchall()
             else:
                 with self.at.lock:
                     self._select()
@@ -196,7 +211,7 @@ class WMS:
             if 0x11 in tlvs and _one(tlvs[0x11]):
                 raise Unsupported()
             if storage == 1:
-                row = self.db.execute('SELECT tag, pdu FROM messages WHERE id = ?', (index,)).fetchone()
+                row = self.db.execute('SELECT tag, pdu FROM messages WHERE id = ? AND iccid = ?', (index, self._identity())).fetchone()
                 if row is None:
                     raise RuntimeError('SMS not found')
                 tag, pdu = row
@@ -217,7 +232,7 @@ class WMS:
                 raise Unsupported()
             if storage == 1:
                 with self.db:
-                    deleted = self.db.execute('DELETE FROM messages WHERE id = ?', (int.from_bytes(index, 'little'),))
+                    deleted = self.db.execute('DELETE FROM messages WHERE id = ? AND iccid = ?', (int.from_bytes(index, 'little'), self._identity()))
                 if not deleted.rowcount:
                     raise RuntimeError('SMS not found')
                 return []

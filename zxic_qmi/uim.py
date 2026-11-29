@@ -246,6 +246,13 @@ class UIM:
             raise RuntimeError('invalid CRSM response')
         return bytes([int(match.group(1)), int(match.group(2))]), bytes.fromhex(match.group(3) or '')
 
+    def sms_identity(self):
+        with self.lock:
+            sw, iccid = self.crsm(176, 0x2FE2, 0, 0, 10)
+        if sw != b'\x90\x00' or len(iccid) != 10:
+            raise RuntimeError('cannot read ICCID for SMS storage')
+        return iccid
+
     def pin_state(self):
         try:
             result = self.at.at('AT+CPIN?')

@@ -49,7 +49,8 @@ class FakeAT:
 class WMSTest(unittest.TestCase):
     def setUp(self):
         self.at = FakeAT()
-        self.wms = WMS(self.at)
+        self.identity = b'1234567890'
+        self.wms = WMS(self.at, sim_identity=lambda: self.identity)
 
     def send(self, message, values):
         return response(translate(request(5, message, values), None, wms=self.wms))
@@ -124,16 +125,45 @@ class WMSTest(unittest.TestCase):
     def test_device_store_survives_restarting_bridge(self):
         with tempfile.TemporaryDirectory() as directory:
             database = str(Path(directory) / 'wms.sqlite3')
-            first = WMS(FakeAT(), database)
+            first = WMS(FakeAT(), database, lambda: b'1234567890')
             pdu = bytes.fromhex('00010203')
             index = first.request(1, 0x21, {1: b'\x01\x06\x04\x00' + pdu})[0][1]
             first.shutdown()
-            second = WMS(FakeAT(), database)
+            second = WMS(FakeAT(), database, lambda: b'1234567890')
             try:
                 value = second.request(1, 0x22, {1: b'\x01' + index})[0][1]
                 self.assertEqual(value, b'\x03\x06\x04\x00' + pdu)
             finally:
                 second.shutdown()
+
+    def test_device_store_is_scoped_to_sim_and_preserves_unknown_messages(self):
+        self.send(1, [(0x10, b'\x01')])
+        self.at.sms_event(('direct', bytes.fromhex('00010203')))
+        frame, = self.wms.process_notifications()
+        index = response(frame)[0x10][1:]
+        self.identity = b'abcdefghij'
+        self.assertEqual(self.send(0x31, [(1, b'\x01')])[1], struct.pack('<I', 0))
+        self.assertEqual(self.send(0x22, [(1, b'\x01' + index)])[2], struct.pack('<HH', 1, 3))
+        self.assertEqual(self.send(0x24, [(1, b'\x01'), (0x10, index)])[2], struct.pack('<HH', 1, 3))
+        self.identity = None
+        self.at.sms_event(('direct', bytes.fromhex('00040506')))
+        self.assertEqual(self.wms.process_notifications(), [])
+        self.identity = b'1234567890'
+        self.assertEqual(self.send(0x31, [(1, b'\x01')])[1], struct.pack('<I', 1) + index + b'\x01')
+        self.assertEqual(self.wms.db.execute('SELECT count(*) FROM messages WHERE iccid IS NULL').fetchone()[0], 1)
+
+    def test_legacy_messages_are_preserved_without_assigning_a_sim(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = str(Path(directory) / 'wms.sqlite3')
+            with sqlite3.connect(database) as db:
+                db.execute('CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, tag INTEGER NOT NULL, pdu BLOB NOT NULL)')
+                db.execute('INSERT INTO messages (tag, pdu) VALUES (?, ?)', (1, b'old'))
+            wms = WMS(FakeAT(), database, lambda: b'1234567890')
+            try:
+                self.assertEqual(wms.request(1, 0x31, {1: b'\x01'}), [(1, struct.pack('<I', 0))])
+                self.assertEqual(wms.db.execute('SELECT pdu, iccid FROM messages').fetchone(), (b'old', None))
+            finally:
+                wms.shutdown()
 
 
 if __name__ == '__main__':

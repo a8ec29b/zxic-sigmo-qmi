@@ -40,7 +40,7 @@ def main():
         cat = CAT(uim)
         uim.on_card_change = cat.card_changed
         os.makedirs(os.path.dirname(os.path.abspath(args.wms_db)), exist_ok=True)
-        wms = WMS(at, args.wms_db)
+        wms = WMS(at, args.wms_db, uim.sms_identity)
         voice = VoiceUSSD(at, time.monotonic) if args.experimental_ussd else None
         if voice:
             at.ussd_event = voice.notifications.put
@@ -73,9 +73,9 @@ def main():
                             os.write(bridge.fileno(), indication)
                         for indication in wds.poll_events():
                             os.write(bridge.fileno(), indication)
+                        for indication in wms.process_notifications():
+                            os.write(bridge.fileno(), indication)
                     for indication in cat.process_notifications():
-                        os.write(bridge.fileno(), indication)
-                    for indication in wms.process_notifications():
                         os.write(bridge.fileno(), indication)
         finally:
             try:
