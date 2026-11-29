@@ -71,6 +71,8 @@ def main():
                         cat.poll()
                         for indication in uim.poll_events():
                             os.write(bridge.fileno(), indication)
+                        for indication in wds.poll_events():
+                            os.write(bridge.fileno(), indication)
                     for indication in cat.process_notifications():
                         os.write(bridge.fileno(), indication)
                     for indication in wms.process_notifications():

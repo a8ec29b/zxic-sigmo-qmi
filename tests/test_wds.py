@@ -28,6 +28,46 @@ class AT:
 
 
 class WDSTest(unittest.TestCase):
+    def test_pdp_loss_emits_one_disconnect_indication(self):
+        class ActivityAT:
+            response = '+CGACT: 2,1\r\nOK'
+
+            def at(self, command):
+                self.assert_command = command
+                return self.response
+
+        class Relay:
+            running = True
+
+            def close(self):
+                self.running = False
+
+        at, relay = ActivityAT(), Relay()
+        wds = WDS(at)
+        wds.sessions[7] = (42, relay, type('Context', (), {'cid': 2})(), None)
+        self.assertEqual(wds.poll_events(0), [])
+        at.response = 'OK'
+        self.assertEqual(wds.poll_events(5), [])
+        self.assertTrue(relay.running)
+        at.response = '+CGACT: 2,0\r\nOK'
+        indication, = wds.poll_events(10)
+        self.assertEqual(indication, bytes.fromhex('011100800107040000220005000102000100'))
+        self.assertFalse(relay.running)
+        self.assertEqual(wds.poll_events(15), [])
+        self.assertEqual(dict(wds.request(7, 0x22, {}))[1], b'\x01')
+
+    def test_relay_exit_emits_disconnect_without_at_query(self):
+        class Relay:
+            running = False
+
+            def close(self):
+                pass
+
+        wds = WDS(AT())
+        wds.sessions[3] = (1, Relay(), type('Context', (), {'cid': 2})(), None)
+        self.assertEqual(len(wds.poll_events(0)), 1)
+        self.assertEqual(wds.poll_events(5), [])
+
     def test_stopped_relay_does_not_block_a_new_session(self):
         context, = runtime_contexts('+CGCONTRDP: 2,6,"ims","fe80::1"')
 

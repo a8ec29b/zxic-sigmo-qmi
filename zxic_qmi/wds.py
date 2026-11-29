@@ -3,6 +3,7 @@ import struct
 import subprocess
 import logging
 import ipaddress
+import time
 
 from .pdp import active_context_ids, context_definitions, qmi_runtime_tlvs
 from .uim import Malformed, Unsupported
@@ -17,6 +18,8 @@ class WDS:
         self.relay_factory = relay_factory
         self.sessions = {}
         self.next_handle = 1
+        self.disconnected = set()
+        self.next_status_poll = 0
 
     def release(self, client):
         session = self.sessions.pop(client, None)
@@ -24,6 +27,34 @@ class WDS:
             session[1].close()
         self.bindings.pop(client, None)
         self.families.pop(client, None)
+        self.disconnected.discard(client)
+
+    def poll_events(self, now=None):
+        now = time.monotonic() if now is None else now
+        if not self.sessions or now < self.next_status_poll:
+            return []
+        self.next_status_poll = now + 5
+        active = None
+        if any(session[1].running for session in self.sessions.values()):
+            try:
+                response = self.at.at('AT+CGACT?')
+                if '+CGACT:' not in response:
+                    raise RuntimeError('missing PDP activity response')
+                active = active_context_ids(response)
+            except (RuntimeError, ValueError) as error:
+                logging.warning('cannot poll WDS PDP status: %s', error)
+        indications = []
+        for client, session in self.sessions.items():
+            if client in self.disconnected:
+                continue
+            if session[1].running and (active is None or session[2].cid in active):
+                continue
+            session[1].close()
+            self.disconnected.add(client)
+            payload = struct.pack('<BHBB', 1, 2, 1, 0)
+            body = struct.pack('<BHHH', 4, 0, 0x22, len(payload)) + payload
+            indications.append(struct.pack('<BHBBB', 1, len(body) + 5, 0x80, 1, client) + body)
+        return indications
 
     def shutdown(self):
         for client in list(self.sessions):
@@ -43,6 +74,7 @@ class WDS:
                 if not session[1].running:
                     session[1].close()
                     del self.sessions[owner]
+                    self.disconnected.discard(owner)
             if self.relay_factory is None or client not in self.bindings or self.sessions:
                 raise Unsupported()
             if set(tlvs) - {0x14, 0x19, 0x30, 0x31, 0x35}:
@@ -84,6 +116,7 @@ class WDS:
                 raise Malformed()
             self.sessions.pop(client)
             session[1].close()
+            self.disconnected.discard(client)
             return []
         if message == 0x22:
             session = self.sessions.get(client)
