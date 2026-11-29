@@ -30,6 +30,28 @@ def _tpdu_length(pdu):
     return length
 
 
+def _pdu_after(lines, start):
+    direct = False
+    for line in lines[start:]:
+        line = line.strip()
+        if not line:
+            continue
+        if line.startswith(('+CMGL:', '+CMGR:')):
+            raise RuntimeError('missing SMS PDU')
+        if line.startswith('+CMT:'):
+            direct = True
+            continue
+        if line.startswith('+'):
+            continue
+        if re.fullmatch(r'[0-9A-Fa-f]+', line) and len(line) % 2 == 0:
+            if direct:
+                direct = False
+                continue
+            return bytes.fromhex(line)
+        raise RuntimeError('missing SMS PDU')
+    raise RuntimeError('missing SMS PDU')
+
+
 def _messages(response):
     lines = response.splitlines()
     messages = []
@@ -38,10 +60,9 @@ def _messages(response):
         if not match:
             continue
         index, status = map(int, match.groups())
-        if status not in TAGS or i + 1 >= len(lines):
+        if status not in TAGS:
             raise RuntimeError('unsupported SMS list response')
-        pdu = bytes.fromhex(lines[i + 1].strip())
-        messages.append((index, TAGS[status], pdu))
+        messages.append((index, TAGS[status], _pdu_after(lines, i + 1)))
     return messages
 
 
@@ -219,11 +240,16 @@ class WMS:
             with self.at.lock:
                 self._select()
                 response = self._command(f'AT+CMGR={index}')
-            match = re.search(r'(?m)^\s*\+CMGR:\s*(\d+)\s*,[^\r\n]*\r?\n([0-9A-Fa-f]+)\s*\r?$', response)
-            if not match or int(match.group(1)) not in TAGS:
-                raise RuntimeError('unsupported SMS read response')
-            pdu = bytes.fromhex(match.group(2))
-            return [(1, bytes([TAGS[int(match.group(1))], 6]) + struct.pack('<H', len(pdu)) + pdu)]
+            lines = response.splitlines()
+            for i, line in enumerate(lines):
+                match = re.match(r'^\s*\+CMGR:\s*(\d+)\s*,', line)
+                if match:
+                    status = int(match.group(1))
+                    if status not in TAGS:
+                        break
+                    pdu = _pdu_after(lines, i + 1)
+                    return [(1, bytes([TAGS[status], 6]) + struct.pack('<H', len(pdu)) + pdu)]
+            raise RuntimeError('unsupported SMS read response')
         if message == 0x23:
             reference = tlvs[1]
             if len(reference) != 6:

@@ -66,6 +66,30 @@ class WMSTest(unittest.TestCase):
         result = self.send(0x22, [(1, b'\x00' + struct.pack('<I', 7)), (0x10, b'\x01')])
         self.assertEqual(result[1], bytes.fromhex('010605000001020304'))
 
+    def test_sms_read_and_list_skip_interleaved_notifications(self):
+        class InterleavedAT(FakeAT):
+            def _at(self, command):
+                if command == 'AT+CMGL=4':
+                    return ('+CMGL: 7,0,,4\r\n+CMT: ,2\r\n00AABB\r\n'
+                            '+CMTI: "SM",8\r\n0001020304\r\nOK\r\n')
+                if command == 'AT+CMGR=7':
+                    return ('+CMGR: 0,,4\r\n+CMT: ,2\r\n00AABB\r\n'
+                            '+CUSD: 0,"notice",15\r\n0001020304\r\nOK\r\n')
+                return super()._at(command)
+        wms = WMS(InterleavedAT(), sim_identity=lambda: self.identity)
+        try:
+            listed = wms.request(1, 0x31, {1: b'\x00'})
+            self.assertEqual(listed[0][1], struct.pack('<IIB', 1, 7, 1))
+            read = wms.request(1, 0x22, {1: b'\x00' + struct.pack('<I', 7)})
+            self.assertEqual(read[0][1], bytes.fromhex('010605000001020304'))
+        finally:
+            wms.shutdown()
+
+    def test_missing_list_pdu_is_not_taken_from_next_message(self):
+        from zxic_qmi.wms import _messages
+        with self.assertRaisesRegex(RuntimeError, 'missing SMS PDU'):
+            _messages('+CMGL: 7,0,,4\r\n+CMGL: 8,0,,4\r\n0001020304\r\nOK\r\n')
+
     def test_delete_requires_specific_index(self):
         result = self.send(0x24, [(1, b'\x00'), (0x10, struct.pack('<I', 9))])
         self.assertEqual(result[2], b'\0\0\0\0')
