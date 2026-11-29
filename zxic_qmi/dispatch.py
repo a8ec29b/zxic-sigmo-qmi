@@ -61,7 +61,7 @@ class Dispatcher:
                     logging.warning('QMI Voice message 0x%04x: %s', req.message, error)
                     replies.append(req.response(error=3))
                 continue
-            if req.service == 3 and req.message in (0x21, 0x22, 0x33) and self.scan is not None:
+            if req.service == 3 and req.message in (0x21, 0x22, 0x23, 0x33) and self.scan is not None:
                 try:
                     self.scan.start(req)
                 except Unsupported:

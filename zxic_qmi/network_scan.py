@@ -1,4 +1,4 @@
-"""Run network selection operations on the modem's second AT interface."""
+"""Run network operations on the modem's second AT interface."""
 import csv
 import logging
 import pathlib
@@ -58,6 +58,15 @@ def registration_command(message, tlvs):
     return command
 
 
+def attach_command(tlvs):
+    if set(tlvs) != {0x10}:
+        raise Malformed()
+    action = _one(tlvs[0x10])
+    if action not in (1, 2):
+        raise Malformed()
+    return f'AT+CGATT={2 - action}'
+
+
 def scan_tlvs(response):
     if '+COPS:' not in response:
         raise RuntimeError('missing network scan response')
@@ -111,6 +120,8 @@ class NetworkScan:
             if request.tlvs:
                 raise Unsupported()
             command, timeout = 'AT+COPS=?', '170'
+        elif request.message == 0x23:
+            command, timeout = attach_command(request.tlvs), '25'
         else:
             command, timeout = registration_command(request.message, request.tlvs), '25'
         if self.process is not None:

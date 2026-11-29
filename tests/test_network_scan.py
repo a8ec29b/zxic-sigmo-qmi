@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 from test_uim import decode_response, request
 from zxic_qmi.dispatch import Dispatcher
-from zxic_qmi.network_scan import NetworkScan, registration_command, scan_tlvs
+from zxic_qmi.network_scan import NetworkScan, attach_command, registration_command, scan_tlvs
 from zxic_qmi.qmux import Request
 from zxic_qmi.uim import Malformed, Unsupported
 
@@ -15,6 +15,48 @@ def nas_scan(client=1):
 
 
 class NetworkScanTest(unittest.TestCase):
+    def test_packet_attach_and_detach_commands(self):
+        self.assertEqual(attach_command({0x10: b'\x01'}), 'AT+CGATT=1')
+        self.assertEqual(attach_command({0x10: b'\x02'}), 'AT+CGATT=0')
+        for tlvs in ({}, {0x10: b'\x00'}, {0x10: b'\x01\x00'}, {0x10: b'\x01', 0x11: b'\x00'}):
+            with self.subTest(tlvs=tlvs), self.assertRaises(Malformed):
+                attach_command(tlvs)
+
+    def test_packet_attach_waits_for_device_result(self):
+        req = Request(3, 1, 9, 0x23, {0x10: b'\x01'})
+        with patch('zxic_qmi.network_scan.pathlib.Path.read_text', return_value='0581'), \
+                patch('zxic_qmi.network_scan.subprocess.Popen') as launch:
+            process = launch.return_value
+            process.poll.return_value = None
+            operation = NetworkScan('3-4')
+            operation.start(req)
+            self.assertEqual(launch.call_args.args[0][-2:], ['AT+CGATT=1', '25'])
+            self.assertEqual(operation.poll(), [])
+            process.poll.return_value = 0
+            process.returncode = 0
+            process.communicate.return_value = (b'\r\nOK\r\n', b'')
+            self.assertEqual(decode_response(operation.poll()[0])[2][2], b'\0\0\0\0')
+
+    def test_dispatch_routes_packet_attach_to_network_worker(self):
+        class Worker:
+            def __init__(self):
+                self.request = None
+
+            def poll(self):
+                return []
+
+            def start(self, req):
+                self.request = req
+
+        worker = Worker()
+        dispatcher = Dispatcher(None, None, None, None, scan=worker)
+        tlv = struct.pack('<BHB', 0x10, 1, 1)
+        body = struct.pack('<BHHH', 0, 9, 0x23, len(tlv)) + tlv
+        frame = struct.pack('<BHBBB', 1, len(body) + 5, 0, 3, 1) + body
+        self.assertEqual(dispatcher.submit(frame), [])
+        self.assertEqual(worker.request.message, 0x23)
+        self.assertEqual(worker.request.tlvs, {0x10: b'\x01'})
+
     def test_registration_commands_preserve_mnc_and_radio(self):
         self.assertEqual(registration_command(0x33, {0x16: b'\0\0\0\0\0'}), 'AT+COPS=0')
         self.assertEqual(registration_command(0x33, {0x16: struct.pack('<BHH', 1, 310, 1),
