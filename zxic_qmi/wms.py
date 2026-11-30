@@ -222,6 +222,21 @@ class WMS:
             messages = [(index, state) for index, state in messages if tag is None or tag == state]
             data = struct.pack('<I', len(messages)) + b''.join(struct.pack('<IB', index, state) for index, state in messages)
             return [(1, data)]
+        if message == 0x36:
+            storage = _storage(tlvs[1])
+            _mode(tlvs, 0x10)
+            if set(tlvs) - {1, 0x10} or storage != 0:
+                raise Unsupported()
+            with self.at.lock:
+                self._select()
+                response = self._command('AT+CPMS?')
+            match = re.search(r'\+CPMS:\s*"SM"\s*,\s*(\d+)\s*,\s*(\d+)', response)
+            if not match:
+                raise RuntimeError('invalid SIM SMS capacity response')
+            used, total = map(int, match.groups())
+            if used > total or total > 0xffffffff:
+                raise RuntimeError('invalid SIM SMS capacity')
+            return [(1, struct.pack('<I', total)), (0x10, struct.pack('<I', total - used))]
         if message == 0x22:
             reference = tlvs[1]
             if len(reference) != 5:

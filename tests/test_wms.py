@@ -33,6 +33,8 @@ class FakeAT:
         self.commands.append(command)
         if command == 'AT+CNMI?':
             return '\r\n+CNMI: 1,1,0,0,0\r\n\r\nOK\r\n'
+        if command == 'AT+CPMS?':
+            return '\r\n+CPMS: "SM",3,70,"SM",3,70,"SM",3,70\r\n\r\nOK\r\n'
         if command == 'AT+CMGL=4':
             return '\r\n+CMGL: 7,0,,4\r\n0001020304\r\n+CMGL: 9,3,,2\r\n000102\r\n\r\nOK\r\n'
         if command == 'AT+CMGR=7':
@@ -65,6 +67,20 @@ class WMSTest(unittest.TestCase):
     def test_read_preserves_pdu_and_message_status(self):
         result = self.send(0x22, [(1, b'\x00' + struct.pack('<I', 7)), (0x10, b'\x01')])
         self.assertEqual(result[1], bytes.fromhex('010605000001020304'))
+
+    def test_sim_capacity_comes_from_selected_at_store(self):
+        result = self.send(0x36, [(1, b'\x00'), (0x10, b'\x01')])
+        self.assertEqual(result[1], struct.pack('<I', 70))
+        self.assertEqual(result[0x10], struct.pack('<I', 67))
+        self.assertEqual(self.at.commands, ['AT+CMGF=0', 'AT+CPMS="SM"', 'AT+CPMS?'])
+        self.assertEqual(self.send(0x36, [(1, b'\x01')])[2], struct.pack('<HH', 1, 94))
+
+    def test_invalid_sim_capacity_is_not_reported(self):
+        original = self.at._at
+        self.at._at = lambda command: '+CPMS: "SM",71,70\r\nOK' if command == 'AT+CPMS?' else original(command)
+        with self.assertLogs(level='WARNING'):
+            result = self.send(0x36, [(1, b'\x00')])
+        self.assertEqual(result[2], struct.pack('<HH', 1, 3))
 
     def test_sms_read_and_list_skip_interleaved_notifications(self):
         class InterleavedAT(FakeAT):
