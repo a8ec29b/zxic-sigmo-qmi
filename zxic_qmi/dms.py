@@ -5,6 +5,7 @@ import struct
 
 from .uim import Unsupported, _one
 from .usb_at import ATCommandError
+from .bands import qmi_capabilities
 
 
 class DMS:
@@ -19,6 +20,8 @@ class DMS:
         self.at = at
 
     def request(self, message, tlvs):
+        if message == 0x45:
+            return qmi_capabilities(self.at)
         if message == 0x20:
             response = self.at.at('AT+CEREG=?')
             if '+CEREG:' not in response:

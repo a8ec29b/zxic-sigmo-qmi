@@ -5,6 +5,7 @@ from zxic_qmi.nas import NAS
 from zxic_qmi.qmux import translate
 from zxic_qmi.control import Control
 from zxic_qmi.uim import Unsupported
+from zxic_qmi.usb_at import ATCommandError
 from test_uim import decode_response
 
 
@@ -19,6 +20,8 @@ class FakeAT:
                           'AT+CGREG?': '+CGREG: 2,2\r\nOK', 'AT+CREG?': '+CREG: 1,2\r\nOK'}
 
     def at(self, command):
+        if command not in self.responses:
+            raise ATCommandError('unsupported command')
         return self.responses[command]
 
 

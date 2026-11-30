@@ -6,6 +6,8 @@ import re
 import struct
 
 from .uim import Malformed, Unsupported, _one
+from .usb_at import ATCommandError
+from .bands import qmi_preference
 
 
 def _registration(response, prefix):
@@ -161,6 +163,10 @@ class NAS:
                 code = fields[2].strip()
                 if re.fullmatch(r'\d{5,6}', code):
                     values.append((0x1B, struct.pack('<HHB', int(code[:3]), int(code[3:]), len(code) == 6)))
+            try:
+                values.extend(qmi_preference(self.at))
+            except (ATCommandError, Unsupported):
+                pass
             return values
         if message == 0x4F:
             signal = self.at.at('AT+CSQ')
