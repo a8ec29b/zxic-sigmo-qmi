@@ -511,6 +511,18 @@ class WDSTest(unittest.TestCase):
                 wds.request(1, 0x29, {1: profile})
                 control.delete_last.assert_called_once_with(6, 'test')
 
+    def test_modify_vendor_profile_maps_selected_fields(self):
+        record = 'test($)web($)($)*99#($)pap($)alice($)cipher($)IPv4v6'
+        profiles = parse_vendor_apns({'APN_config6': record, 'ipv6_APN_config6': record})
+        control = Mock()
+        wds = WDS(AT(), vendor_profiles=lambda: profiles, vendor_control=control)
+        self.assertEqual(wds.request(1, 0x28, {1: bytes((0, 140)), 0x14: b'new.apn', 0x1d: b'\x02'}), [])
+        control.update.assert_called_once_with(profiles[0], {'apn': 'new.apn', 'authentication': 'chap'})
+        with self.assertRaises(Unsupported):
+            wds.request(1, 0x28, {1: bytes((0, 140)), 0x11: b'\x02'})
+        with self.assertRaises(Unsupported):
+            wds.request(1, 0x28, {1: bytes((0, 140)), 0x1f: b'\x01'})
+
     def test_profile_discovery_and_settings_match_current_pdp_definitions(self):
         wds = WDS(AT())
         listing = decode_response(translate(request(0x2A, [(0x10, b'\0')]), None, wds=wds))[2]

@@ -108,6 +108,45 @@ class VendorAPNControlTest(unittest.TestCase):
                 self.assertEqual('wan_apn' in values, active == 0)
                 self.assertEqual('ipv6_wan_apn' in values, active == 1)
 
+    def test_modify_preserves_password_and_dns(self):
+        control = VendorAPNControl('serial', '192.0.2.1')
+        control.login = Mock()
+        original = entry('test', 'old.example', 'pap', 'alice', 'secret') + '($)auto($)($)manual($)1.1.1.1($)8.8.8.8($)'
+        original6 = entry('test', 'old.example', 'pap', 'alice', 'secret') + '($)auto($)($)($)($)($)'
+        changed = original.replace('old.example', 'new.example')
+        changed6 = original6.replace('old.example', 'new.example')
+        control.state = Mock(side_effect=[state({1: (original, original6)}), state({1: (changed, changed6)})])
+        control.request = Mock(return_value={'result': 'success'})
+        item, = parse_vendor_apns({'APN_config1': original})
+        control.update(item, {'apn': 'new.example'})
+        values = control.request.call_args.args[0]
+        self.assertEqual((values['ppp_passtmp'], values['ipv6_ppp_passtmp'], values['dns_mode'],
+                          values['prefer_dns_manual'], values['standby_dns_manual']),
+                         ('secret', 'secret', 'manual', '1.1.1.1', '8.8.8.8'))
+
+    def test_modify_rejects_current_profile_before_write(self):
+        control = VendorAPNControl('serial', '192.0.2.1')
+        control.login = Mock()
+        control.request = Mock()
+        record = entry('test', 'old.example') + '($)auto($)($)auto($)($)($)'
+        control.state = Mock(return_value=state({1: (record, record)}, current='1'))
+        item, = parse_vendor_apns({'APN_config1': record})
+        with self.assertRaisesRegex(RuntimeError, 'default APN'):
+            control.update(item, {'apn': 'new.example'})
+        control.request.assert_not_called()
+
+    def test_modify_does_not_discard_single_stack_dns(self):
+        control = VendorAPNControl('serial', '192.0.2.1')
+        control.login = Mock()
+        control.request = Mock()
+        active = 'test($)old.example($)($)*99#($)none($)($)($)IP($)auto($)($)manual($)1.1.1.1($)($)'
+        placeholder = 'test($)($)($)($)($)($)($)($)($)($)($)($)($)'
+        control.state = Mock(return_value=state({1: (active, placeholder)}))
+        item, = parse_vendor_apns({'APN_config1': active})
+        with self.assertRaisesRegex(RuntimeError, 'DNS settings'):
+            control.update(item, {'apn': 'new.example'})
+        control.request.assert_not_called()
+
 
 if __name__ == '__main__':
     unittest.main()

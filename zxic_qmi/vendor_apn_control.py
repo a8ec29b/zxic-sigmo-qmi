@@ -109,6 +109,64 @@ class VendorAPNControl:
             raise RuntimeError('vendor APN credentials do not match the profile')
         return fields[6]
 
+    def update(self, profile, changes):
+        self.login()
+        before = self.state()
+        records = self.records(before)
+        index = profile.index
+        if index < 1 or (before['apn_mode'] == 'manual' and before['apn_index'] == str(index)):
+            raise RuntimeError('vendor default APN cannot be modified')
+        old = [entry.split('($)') for entry in records[index]]
+        pdp_type = {'IP': 'IP', 'IPV6': 'IPv6', 'IPV4V6': 'IPv4v6'}.get(profile.pdp_type.upper())
+        if pdp_type is None or any(len(fields) < 13 for fields in old):
+            raise RuntimeError('vendor APN fields cannot be preserved')
+        active = (0, 1) if pdp_type == 'IPv4v6' else ((0,) if pdp_type == 'IP' else (1,))
+        selected = old[0 if profile.family == 4 else 1]
+        identity = (selected[0], selected[1], selected[4].lower(), selected[5], selected[7])
+        if identity != (profile.name, profile.apn, profile.authentication, profile.username, profile.pdp_type):
+            raise RuntimeError('vendor APN changed before modification')
+        base = old[active[0]]
+        if any((old[i][3], old[i][8]) != (base[3], base[8]) for i in active):
+            raise RuntimeError('vendor APN dial settings differ between families')
+        if pdp_type == 'IPv4v6' and any(old[1][i] for i in (10, 11, 12)):
+            raise RuntimeError('vendor IPv6 DNS settings cannot be preserved')
+        if pdp_type != 'IPv4v6' and any(base[i] for i in (10, 11, 12)):
+            raise RuntimeError('vendor single-stack DNS settings cannot be preserved')
+        name = changes.get('name', profile.name)
+        apn = changes.get('apn', profile.apn)
+        authentication = changes.get('authentication', profile.authentication)
+        username = changes.get('username', profile.username)
+        password = changes.get('password', selected[6])
+        if (not name or not apn or authentication not in ('none', 'pap', 'chap', 'pap_chap') or
+                any('($)' in value for value in (name, apn, username, password))):
+            raise ValueError('invalid vendor APN settings')
+        if name != profile.name and any(entry.split('($)', 1)[0] == name
+                                        for i, record in enumerate(records) if i != index
+                                        for entry in record if entry):
+            raise RuntimeError('vendor APN name already exists')
+        values = {'goformId': 'APN_PROC_EX', 'apn_action': 'save', 'apn_mode': 'manual',
+                  'profile_name': name, 'wan_dial': base[3], 'pdp_type': pdp_type,
+                  'pdp_select': base[8], 'index': index}
+        for i in active:
+            prefix = '' if i == 0 else 'ipv6_'
+            values.update({prefix + 'wan_apn': apn, prefix + 'ppp_auth_mode': authentication,
+                           prefix + 'ppp_username': username, prefix + 'ppp_passtmp': password})
+        if pdp_type == 'IPv4v6':
+            values.update({'dns_mode': base[10], 'prefer_dns_manual': base[11], 'standby_dns_manual': base[12]})
+        if self.request(values, post=True).get('result') != 'success':
+            raise RuntimeError('vendor APN modification failed')
+        after = self.state()
+        updated = self.records(after)
+        expected = [fields.copy() for fields in old]
+        for fields in expected:
+            fields[0] = name
+        for i in active:
+            expected[i][1], expected[i][4], expected[i][5], expected[i][6] = apn, authentication, username, password
+        if (updated[index] != tuple('($)'.join(fields) for fields in expected) or
+                updated[:index] != records[:index] or updated[index + 1:] != records[index + 1:] or
+                (after['apn_mode'], after['apn_index']) != (before['apn_mode'], before['apn_index'])):
+            raise RuntimeError('vendor APN modification could not be verified')
+
     def delete_last(self, index, name):
         """Delete the named last entry without renumbering other APN entries."""
         self.login()

@@ -320,6 +320,37 @@ class WDS:
             index = self.vendor_control.create(name, apn, {item.cid for item in definitions},
                                                authentication, username, password, pdp_type)
             return [(1, bytes((0, 128 + 2 * index + (pdp_type == 'IPv6'))))]
+        if message == 0x28 and self.vendor_control is not None:
+            if set(tlvs) - {1, 0x10, 0x11, 0x14, 0x1b, 0x1c, 0x1d}:
+                raise Unsupported()
+            profile = tlvs[1]
+            if len(profile) != 2 or any(len(tlvs[tag]) != 1 for tag in (0x11, 0x1d) if tag in tlvs):
+                raise Malformed()
+            if profile[0] != 0:
+                raise Unsupported()
+            _, vendor = self.profiles()
+            item = vendor.get(profile[1])
+            if item is None:
+                raise Unsupported()
+            families = vendor_families(item, vendor)
+            other = vendor.get(128 + 2 * item.index + (item.family == 4))
+            if ((len(families) == 2 and item.family != 4) or
+                    (len(families) == 1 and (other is not None or
+                     item.pdp_type.upper() != ('IP' if item.family == 4 else 'IPV6')))):
+                raise Unsupported()
+            pdp = 3 if len(families) == 2 else (0 if item.family == 4 else 2)
+            if 0x11 in tlvs and tlvs[0x11][0] != pdp:
+                raise Unsupported()
+            if 0x1d in tlvs and tlvs[0x1d][0] not in (0, 1, 2, 3):
+                raise Unsupported()
+            changes = {key: tlvs[tag].decode(encoding) for tag, key, encoding in
+                       ((0x10, 'name', 'utf-8'), (0x14, 'apn', 'ascii'),
+                        (0x1b, 'username', 'utf-8'), (0x1c, 'password', 'utf-8')) if tag in tlvs}
+            if 0x1d in tlvs:
+                changes['authentication'] = ('none', 'pap', 'chap', 'pap_chap')[tlvs[0x1d][0]]
+            if changes:
+                self.vendor_control.update(item, changes)
+            return []
         if message == 0x29 and self.vendor_control is not None:
             profile = tlvs[1]
             if len(profile) != 2:
