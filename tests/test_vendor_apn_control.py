@@ -147,6 +147,19 @@ class VendorAPNControlTest(unittest.TestCase):
             control.update(item, {'apn': 'new.example'})
         control.request.assert_not_called()
 
+    def test_set_default_confirms_target_and_result(self):
+        control = VendorAPNControl('serial', '192.0.2.1')
+        control.login = Mock()
+        record = entry('target', 'web') + '($)auto($)($)auto($)($)($)'
+        old = state({1: (record, record)}, current='0')
+        new = state({1: (record, record)}, current='1')
+        control.state = Mock(side_effect=[old, new])
+        control.request = Mock(return_value={'result': 'success'})
+        item, = parse_vendor_apns({'APN_config1': record})
+        control.set_default(item)
+        self.assertEqual(control.request.call_args.args[0]['index'], 1)
+        self.assertEqual(control.request.call_args.args[0]['apn_action'], 'set_default')
+
 
 if __name__ == '__main__':
     unittest.main()

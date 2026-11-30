@@ -37,6 +37,30 @@ class WDS:
             raise RuntimeError('cannot read vendor APN profiles') from error
         return definitions, vendor
 
+    def default_profile(self, vendor):
+        if self.vendor_control is None:
+            raise Unsupported()
+        state = self.vendor_control.selection()
+        if state['apn_mode'] != 'manual':
+            raise Unsupported()
+        try:
+            index = int(state['apn_index'])
+        except ValueError as error:
+            raise RuntimeError('invalid vendor default APN index') from error
+        candidates = [(qmi_id, item) for qmi_id, item in vendor.items() if item.index == index]
+        if len(candidates) == 2:
+            candidates = [(qmi_id, item) for qmi_id, item in candidates
+                          if item.family == 4 and vendor_families(item, vendor) == {4, 6}]
+        if len(candidates) != 1:
+            raise Unsupported()
+        qmi_id, item = candidates[0]
+        prefix = 'APN_configtmp' if item.family == 4 else 'ipv6_APN_configtmp'
+        fields = state[prefix + str(index)].split('($)')
+        identity = (item.name, item.apn, item.authentication, item.username, item.pdp_type)
+        if len(fields) < 8 or (fields[0], fields[1], fields[4].lower(), fields[5], fields[7]) != identity:
+            raise RuntimeError('vendor default APN changed during query')
+        return qmi_id, item
+
     def release(self, client):
         session = self.sessions.pop(client, None)
         if session:
@@ -179,6 +203,15 @@ class WDS:
                 if requested and requested.casefold() != profile_apn.casefold():
                     raise Unsupported()
                 requested = profile_apn
+            elif not requested and self.vendor_control is not None:
+                _, vendor_profile = self.default_profile(vendor)
+                supported = vendor_families(vendor_profile, vendor)
+                if ((family is not None and family not in supported) or
+                        vendor_profile.authentication != 'none' or vendor_profile.username):
+                    raise Unsupported()
+                if family is None and len(supported) == 1:
+                    family = vendor_profile.family
+                requested = vendor_profile.apn
             if not requested:
                 raise Unsupported()
             relay = self.relay_factory()
@@ -296,6 +329,33 @@ class WDS:
             if set(tlvs) != {1} or family[0] not in (4, 6):
                 raise Unsupported()
             self.families[client] = family[0]
+            return []
+        if message == 0x49 and self.vendor_control is not None:
+            selector = tlvs[1]
+            if len(selector) != 2:
+                raise Malformed()
+            if set(tlvs) != {1} or selector != b'\0\x01':
+                raise Unsupported()
+            _, vendor = self.profiles()
+            qmi_id, _ = self.default_profile(vendor)
+            return [(1, bytes([qmi_id]))]
+        if message == 0x4a and self.vendor_control is not None:
+            selector = tlvs[1]
+            if len(selector) != 3:
+                raise Malformed()
+            if set(tlvs) != {1} or selector[:2] != b'\0\x01':
+                raise Unsupported()
+            _, vendor = self.profiles()
+            item = vendor.get(selector[2])
+            if item is None:
+                raise Unsupported()
+            families = vendor_families(item, vendor)
+            other = vendor.get(128 + 2 * item.index + (item.family == 4))
+            if ((len(families) == 2 and item.family != 4) or
+                    (len(families) == 1 and (other is not None or
+                     item.pdp_type.upper() != ('IP' if item.family == 4 else 'IPV6')))):
+                raise Unsupported()
+            self.vendor_control.set_default(item)
             return []
         if message == 0x27 and self.vendor_control is not None:
             if set(tlvs) - {1, 0x10, 0x11, 0x14, 0x1b, 0x1c, 0x1d, 0x2f, 0xdd}:

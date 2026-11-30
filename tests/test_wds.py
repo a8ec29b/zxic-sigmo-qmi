@@ -523,6 +523,37 @@ class WDSTest(unittest.TestCase):
         with self.assertRaises(Unsupported):
             wds.request(1, 0x28, {1: bytes((0, 140)), 0x1f: b'\x01'})
 
+    def test_vendor_default_profile_get_set_and_unqualified_start(self):
+        record = 'test($)web($)($)*99#($)none($)($)cipher($)IPv4v6'
+        profiles = parse_vendor_apns({'APN_config6': record, 'ipv6_APN_config6': record})
+        context, = runtime_contexts('+CGCONTRDP: 1,5,"web","fe80::1234"')
+        class Relay:
+            running = False
+            def start(self, mux, **options):
+                self.options = options
+                self.running = True
+                return context, ipaddress.IPv6Interface('2001:db8::1234/64')
+            def close(self):
+                self.running = False
+        control, relay = Mock(), Relay()
+        control.selection.return_value = {'apn_mode': 'manual', 'apn_index': '6', 'APN_configtmp6': record}
+        with tempfile.TemporaryDirectory() as directory:
+            mode = Path(directory) / 'aggregation'
+            mode.write_text('0')
+            wds = WDS(AT(), WDA(mode, 4), lambda: relay, lambda: profiles, control)
+            self.assertEqual(wds.request(1, 0x49, {1: b'\0\x01'}), [(1, b'\x8c')])
+            self.assertEqual(wds.request(1, 0x4a, {1: b'\0\x01\x8c'}), [])
+            control.set_default.assert_called_once_with(profiles[0])
+            handle = dict(wds.request(1, 0x20, {0x19: b'\x06'}))[1]
+            self.assertEqual(relay.options, {'apn': 'web'})
+            wds.request(1, 0x21, {1: handle})
+            for message, payload in ((0x49, b'\0\0'), (0x4a, b'\0\0\x8c')):
+                with self.assertRaises(Unsupported):
+                    wds.request(1, message, {1: payload})
+            control.selection.return_value['apn_mode'] = 'auto'
+            with self.assertRaises(Unsupported):
+                wds.request(1, 0x49, {1: b'\0\x01'})
+
     def test_profile_discovery_and_settings_match_current_pdp_definitions(self):
         wds = WDS(AT())
         listing = decode_response(translate(request(0x2A, [(0x10, b'\0')]), None, wds=wds))[2]

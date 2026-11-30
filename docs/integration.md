@@ -246,4 +246,17 @@ WDS Start Network 对指定的非 IMS APN 或当前 PDP 配置也可选择已有
 
 实验 WDS 修改支持非默认配置的名称、APN、认证方式、用户名和密码，读取并保留未修改字段，写后核对两族记录、其他配置和默认选择。厂商网页单栈保存接口没有发送 DNS 字段，双栈接口没有发送 IPv6 DNS；遇到无法确认能保留的相关 DNS 值时拒绝修改。修改地址族会改变单栈 QMI 编号，因此目前也返回不支持；PCSCF 配置等未映射字段不能假报成功。IPv4、IPv6、双栈均经真实设备 WDS 调用修改 APN，未指定的凭据保持；双栈另经真实 QMI 端口完成创建、修改、读回和删除，设备持久 APN 与实验前一致，Sigmo Wi-Fi Calling 再次注册。厂商服务停用后的配置管理仍待设计。
 
+实验 WDS 默认配置映射厂商手动 APN 选择到 QMI tethered 配置族；自动模式及无法独立表示的 embedded 配置族返回不支持。WDS 启动没有指定 APN 或配置编号时读取该默认项，仍要求匹配已有活动 PDP，且不会假定认证配置与已有 PDP 一致。真实 QMI 测试中临时配置设为默认、读回并恢复原配置成功，随后删除测试项；此时设备未驻网，未验证实际数据连接。厂商切换默认项会把原来不存在的 `pdp_select` 写为 `auto`。设备 `/bin/nv` 的 `unset` 选项没有实际删除逻辑；经独立测试键验证，设备 `libnvram.so` 的 `cfg_unset` 可以删除单键，已用它恢复 `pdp_select` 与此前实验留下的六个空缓存键。最小恢复工具源码在 `experiments/cfg_unset_arm.S`，链接占位符在 `experiments/cfg_unset_link_stub.S`；必须传入需要删除的准确键名。先按 0600 权限保存 NV 快照并确认原值不存在，再使用该工具，禁止将其视为完整设备恢复方案。
+
+在仓库目录构建并推送该工具：
+
+```sh
+clang --target=arm-linux-gnueabi -march=armv7-a -mfloat-abi=soft -nostdlib -fuse-ld=lld -shared -Wl,-soname,libnvram.so -o /tmp/zxic-nvshim.so experiments/cfg_unset_link_stub.S
+clang --target=arm-linux-gnueabi -march=armv7-a -mfloat-abi=soft -nostdlib -fuse-ld=lld -Wl,-e,_start,--dynamic-linker=/lib/ld-uClibc.so.0 -o /tmp/zxic-cfg-unset experiments/cfg_unset_arm.S /tmp/zxic-nvshim.so
+adb -s DEVICE_SERIAL push /tmp/zxic-cfg-unset /tmp/zxic-cfg-unset
+adb -s DEVICE_SERIAL shell /tmp/zxic-cfg-unset KEY_NAME
+```
+
+运行时使用设备自身的 `/lib/libnvram.so`；链接占位符不会推送到设备。`DEVICE_SERIAL` 和 `KEY_NAME` 应替换为已核实的值。
+
 提交 8fc4dd1 已加载到实验桥；管理器重启 Sigmo 后，2026-11-30 13:52（UTC+8）的日志显示 Wi-Fi Calling 再次注册。此前本地 WDS 编码验证使用真实 NV 记录和模拟 CID，尚不代表 Sigmo 页面配置展示或修改已验证。

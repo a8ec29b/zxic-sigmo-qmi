@@ -109,6 +109,28 @@ class VendorAPNControl:
             raise RuntimeError('vendor APN credentials do not match the profile')
         return fields[6]
 
+    def selection(self):
+        self.login()
+        return self.state()
+
+    def set_default(self, profile):
+        before = self.selection()
+        record = self.records(before)[profile.index][0 if profile.family == 4 else 1].split('($)')
+        identity = (profile.name, profile.apn, profile.authentication, profile.username, profile.pdp_type)
+        if len(record) < 8 or (record[0], record[1], record[4].lower(), record[5], record[7]) != identity:
+            raise RuntimeError('vendor default APN target changed')
+        if before['apn_mode'] == 'manual' and before['apn_index'] == str(profile.index):
+            return
+        response = self.request({'goformId': 'APN_PROC_EX', 'apn_action': 'set_default',
+                                 'apn_mode': 'manual', 'set_default_flag': '1',
+                                 'pdp_type': profile.pdp_type, 'index': profile.index}, post=True)
+        if response.get('result') != 'success':
+            raise RuntimeError('vendor default APN selection failed')
+        after = self.state()
+        if (after['apn_mode'] != 'manual' or after['apn_index'] != str(profile.index) or
+                self.records(after) != self.records(before)):
+            raise RuntimeError('vendor default APN selection could not be verified')
+
     def update(self, profile, changes):
         self.login()
         before = self.state()
