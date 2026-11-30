@@ -376,11 +376,19 @@ class UIM:
             raise Unsupported()
         channel = self.open({0x10: bytes([len(apps[0])]) + apps[0]})[0][1][0]
         try:
+            selected_id, selected_fcp = None, None
+
             def apdu(command):
                 response = self.send({0x10: bytes([channel]), 0x02: struct.pack('<H', len(command)) + command})[0][1][2:]
                 return response[-2:], response[:-2]
 
             def read(command, current_id, p1, p2, p3, data=None):
+                nonlocal selected_id, selected_fcp
+                if current_id == selected_id:
+                    if command == 192:
+                        return b'\x90\x00', selected_fcp
+                    return apdu(bytes([0, command, p1, p2, p3]) + (data or b''))
+                selected_id, selected_fcp = None, None
                 if len(path) > 4:
                     sw, selected = apdu(b'\x00\xa4\x04\x04' + bytes([len(apps[0])]) + apps[0])
                     if sw[0] in (0x61, 0x9F):
@@ -393,7 +401,11 @@ class UIM:
                     sw, selected = apdu(b'\x00\xa4\x00\x04\x02' + current_id.to_bytes(2, 'big'))
                 if sw[0] in (0x61, 0x9F):
                     sw, selected = apdu(bytes([0, 0xC0, 0, 0, sw[1]]))
-                if command == 192 or sw != b'\x90\x00':
+                if sw != b'\x90\x00':
+                    selected_id, selected_fcp = None, None
+                    return sw, selected
+                selected_id, selected_fcp = current_id, selected
+                if command == 192:
                     return sw, selected
                 return apdu(bytes([0, command, p1, p2, p3]) + (data or b''))
 

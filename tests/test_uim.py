@@ -232,8 +232,7 @@ class UIMTest(unittest.TestCase):
             self.assertEqual(read(178, file_id, 1, 4, 3), (b'\x90\x00', b'abc'))
         select_aid = bytes.fromhex('00A4040408') + aid
         select_path = bytes.fromhex('00A40804047F106FE5')
-        self.assertEqual(uim.commands, [select_aid, select_path, select_aid, select_path,
-                                        bytes.fromhex('00B2010403')])
+        self.assertEqual(uim.commands, [select_aid, select_path, bytes.fromhex('00B2010403')])
         self.assertTrue(uim.closed)
         uim.shutdown()
 
