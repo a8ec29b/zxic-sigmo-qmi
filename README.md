@@ -6,7 +6,9 @@
 
 目标环境是 Sigmo `2e94821b19919750461bf37290766b435b4f7b43`、wwan-go `v0.0.1`。Sigmo 会从 Linux sysfs 发现 QMI 设备，随后直接访问设备节点或使用 qmi-proxy。仓库中的 Linux WWAN 实验入口已被本机 Sigmo 发现；Sigmo 已通过真实 ATR 识别 eUICC，并完整读取两张测试卡的配置清单。已通过 Sigmo 实测配置下载、昵称修改与恢复，以及配置切换往返；SIM 刷新通知、其他 QMI 服务和 IMS 数据路径仍需实现或验证。
 
-`zxic_qmi/usb_at.py` 来自 ZXW-Sigmo，许可证见 `LICENSE-ZXW-Sigmo`。
+本项目自有代码及文档采用 Apache-2.0 许可证，见 `LICENSE`。`kernel/zxic_wwan.c` 采用 GPL-2.0-only，见 `LICENSE-GPL-2.0`；`zxic_qmi/usb_at.py` 包含来自 ZXW-Sigmo 的代码，采用 MIT 许可证，见 `LICENSE-ZXW-Sigmo`。
+
+运行时的 `state/` 保存鉴权记录及短信等数据，`.experimental-ims-relay.json` 保存本机配置；这些文件已由 Git 忽略。分享代码时请使用 `git archive HEAD` 导出已跟踪文件，避免直接打包整个工作目录。
 
 内核模块可通过 `make -C /lib/modules/$(uname -r)/build M="$PWD/kernel" modules` 构建。`python3 -m zxic_qmi --device USB设备名` 是实验转译进程；在功能和设备接入验证完成前不应投入使用。
 

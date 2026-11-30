@@ -36,9 +36,9 @@ class DMSTest(unittest.TestCase):
 
     def test_subscriber_number_uses_voice_entry(self):
         at = FakeAT('+CNUM: "fax","555000",129,,5\r\n'
-                    '+CNUM: "main","6421123456",145,,4\r\nOK\r\n')
+                    '+CNUM: "main","12025550123",145,,4\r\nOK\r\n')
         values = decode_response(translate(dms_request(0x24), None, DMS(at)))[2]
-        self.assertEqual(values[1], b'+6421123456')
+        self.assertEqual(values[1], b'+12025550123')
         self.assertEqual(at.commands, ['AT+CNUM'])
 
     def test_subscriber_number_absent_ambiguous_and_unsupported(self):
