@@ -88,7 +88,7 @@ Sigmo 曾反复将 ICCID 显示为空后恢复。耗时诊断中，后台通知�
 
 2026-11-30 中国移动卡驻网 LTE 后，经独立 USB AT 接口连续读取到 `CSQ: 152,99,17`、`CESQ: 99,99,255,255,26,52`、`ZEMSCIQ` 对应字段 52 和 26，以及 `ZEPCG` 的 10；厂商 NV 近同时报告 `lte_rsrp=-89`、`detail_cell_rssi=52`、`detail_cell_rsrq=27`、`detail_cell_sinr=10`。其中 `ZEMSCIQ` 的字段与 `CESQ` 的 RSRP/RSRQ 编码一致，尽管厂商缓存将前者命名为 RSSI；`CSQ` 第一项也恰为 100 加 RSRP 编码。采样并非原子操作，不能由此推断未知 RSSI 或 SINR 单位。当前 wwan-go 把 QMI LTE 聚合中的四项都视为已知值，因此不能用缺省值伪造 RSSI。
 
-使用厂商 Web 通道发送 IMS 激活请求后，该请求及后续登录请求超时，设备上的 `wan2` 已出现 IPv6 地址且 Sigmo 成功注册；goahead 进程仍在，80 端口仍监听，存在客户端已关闭但服务端尚未关闭的连接。尚未证明阻塞原因，当前厂商 Web APN 管理在恢复前不可用；独立 USB AT 通道仍可读取信号。
+使用厂商 Web 通道发送 IMS 激活请求后，该请求及后续登录请求超时，设备上的 `wan2` 已出现 IPv6 地址且 Sigmo 成功注册；goahead 进程仍在，80 端口仍监听，存在客户端已关闭但服务端尚未关闭的连接。尚未证明阻塞原因；独立 USB AT 通道仍可读取信号。按设备 `/etc/rc` 的原始方式重启 `goahead` 后，网页登录及 APN 列表只读查询恢复，Sigmo 日志中最近的 VoLTE 状态仍为已注册。
 
 只读分析当前固件 `/sbin/zte_ufi` 后发现，`ZEMSCIQ` 的 15 个逗号分隔参数中，下标 9 和 10 分别写入 `detail_cell_rssi` 和 `detail_cell_rsrq`；`ZEPCG` 的响应前缀为 `31,1,1` 时，第 4 个参数写入 `detail_cell_sinr`。厂商页面显示时将正 RSSI 和 RSRQ 加负号，SINR 直接显示。此前驻网样本中这两个 `ZEMSCIQ` 原始字段为 44 和 25，而同时的 `CESQ` 字段为 24 和 44；这些信息尚不足以证明两组测量的单位、范围、同步性或 SINR 的缩放，不能直接用它们填充 QMI LTE 信号结构。待有可驻网的卡时，应同步采样这些 AT 命令与厂商页面，核实后再实现。
 
