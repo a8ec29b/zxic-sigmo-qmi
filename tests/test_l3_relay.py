@@ -5,7 +5,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from zxic_qmi.l3_relay import Heartbeat, forward_once, handshake
+from zxic_qmi.l3_relay import Heartbeat, forward_once, forward_qmap_once, handshake
 
 
 class L3RelayTest(unittest.TestCase):
@@ -69,6 +69,39 @@ class L3RelayTest(unittest.TestCase):
         device.send(incoming)
         self.assertEqual(forward_once(data.fileno(), udp, local, 0.1, mux=2), (0, len(incoming)))
         self.assertEqual(kernel.recv(1500), frame(2, incoming))
+
+    def test_multiple_muxes_and_dual_stack_share_data_fd(self):
+        data, kernel = socket.socketpair(type=socket.SOCK_DGRAM)
+        pairs = [socket.socketpair(type=socket.SOCK_DGRAM) for _ in range(3)]
+        for sock in (data, kernel, *(sock for pair in pairs for sock in pair)):
+            self.addCleanup(sock.close)
+        local4 = ipaddress.ip_address('192.0.2.1')
+        remote4 = ipaddress.ip_address('198.51.100.1')
+        local6 = ipaddress.ip_address('2001:db8::1')
+        remote6 = ipaddress.ip_address('2001:db8::2')
+        other6 = ipaddress.ip_address('2001:db8::3')
+        channels = {(2, 4): (pairs[0][0], local4, None),
+                    (2, 6): (pairs[1][0], local6, None),
+                    (3, 6): (pairs[2][0], other6, None)}
+        packet4 = bytes.fromhex('450000170001000040110000') + local4.packed + remote4.packed + b'abc'
+        packet6 = b'\x60\0\0\0\0\x03\x11\x40' + local6.packed + remote6.packed + b'abc'
+        other = b'\x60\0\0\0\0\x03\x11\x40' + other6.packed + remote6.packed + b'abc'
+        frame = lambda mux, packet: bytes((0, mux)) + len(packet).to_bytes(2, 'big') + packet
+        for key, packet, (_, device) in zip(channels, (packet4, packet6, other), pairs):
+            kernel.send(frame(key[0], packet))
+            result = forward_qmap_once(data.fileno(), channels, 0.1)
+            self.assertEqual(result[key], (len(packet), 0))
+            self.assertEqual(device.recv(1500), packet)
+        incoming = b'\x60\0\0\0\0\x03\x11\x40' + remote6.packed + other6.packed + b'abc'
+        incoming4 = bytes.fromhex('450000170001000040110000') + remote4.packed + local4.packed + b'abc'
+        pairs[0][1].send(incoming4)
+        pairs[2][1].send(incoming)
+        result = forward_qmap_once(data.fileno(), channels, 0.1)
+        self.assertEqual(result[(2, 4)], (0, len(incoming4)))
+        self.assertEqual(result[(3, 6)], (0, len(incoming)))
+        self.assertEqual({kernel.recv(1500), kernel.recv(1500)}, {frame(2, incoming4), frame(3, incoming)})
+        kernel.send(frame(3, packet6))
+        self.assertEqual(forward_qmap_once(data.fileno(), channels, 0.1)[(3, 6)], (0, 0))
 
     def test_handshake_retries_while_listener_starts(self):
         address = ipaddress.IPv6Address('2001:db8::1')

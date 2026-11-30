@@ -28,19 +28,47 @@ def matches_ip(packet, address, outgoing):
     return packet[offset:offset + 4] == address.packed
 
 
+def forward_qmap_once(data_fd, channels, timeout=None):
+    """Forward one round for {(mux, IP version): (socket, address, ack)}."""
+    counts = {key: (0, 0) for key in channels}
+    sockets = {entry[0]: key for key, entry in channels.items()}
+    readable, _, _ = select.select([data_fd, *sockets], [], [], timeout)
+    if data_fd in readable:
+        frame = os.read(data_fd, 1504)
+        if (len(frame) >= 4 and not frame[0] & 0xc0 and
+                int.from_bytes(frame[2:4], 'big') == len(frame) - 4 and
+                (frame[0] & 0x3f) <= len(frame) - 4):
+            padding = frame[0] & 0x3f
+            packet = frame[4:len(frame) - padding if padding else None]
+            if packet:
+                key = frame[1], packet[0] >> 4
+                if key in channels:
+                    udp, address, _ack = channels[key]
+                    if matches_ip(packet, address, True):
+                        udp.send(packet)
+                        counts[key] = (len(packet), 0)
+    for udp in readable:
+        if udp == data_fd:
+            continue
+        key = sockets[udp]
+        _udp, address, on_ack = channels[key]
+        packet = udp.recv(1500)
+        if on_ack and packet == b'ZXIC1' + address.packed:
+            on_ack()
+        elif matches_ip(packet, address, False):
+            os.write(data_fd, bytes((0, key[0])) + len(packet).to_bytes(2, 'big') + packet)
+            counts[key] = (counts[key][0], len(packet))
+    return counts
+
+
 def forward_once(data_fd, udp, address, timeout=None, on_ack=None, mux=None):
+    if mux is not None:
+        key = mux, address.version
+        return forward_qmap_once(data_fd, {key: (udp, address, on_ack)}, timeout)[key]
     sent = received = 0
     readable, _, _ = select.select([data_fd, udp], [], [], timeout)
     if data_fd in readable:
         packet = os.read(data_fd, 1504)
-        if mux is not None:
-            if (len(packet) < 4 or packet[0] & 0xc0 or packet[1] != mux or
-                    int.from_bytes(packet[2:4], 'big') != len(packet) - 4 or
-                    packet[0] & 0x3f > len(packet) - 4):
-                packet = b''
-            else:
-                padding = packet[0] & 0x3f
-                packet = packet[4:len(packet) - padding if padding else None]
         if matches_ip(packet, address, True):
             udp.send(packet)
             sent = len(packet)
@@ -50,8 +78,6 @@ def forward_once(data_fd, udp, address, timeout=None, on_ack=None, mux=None):
             on_ack()
         elif matches_ip(packet, address, False):
             received = len(packet)
-            if mux is not None:
-                packet = bytes((0, mux)) + len(packet).to_bytes(2, 'big') + packet
             os.write(data_fd, packet)
     return sent, received
 
