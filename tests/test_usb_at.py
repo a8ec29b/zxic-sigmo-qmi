@@ -145,6 +145,27 @@ class ATRTest(unittest.TestCase):
         at._observe(b'020304\r\n+CMTI: "SM",7\r\n')
         self.assertEqual(events, [('direct', bytes.fromhex('0001020304')), ('stored', '+CMTI: "SM",7')])
 
+    def test_sms_pdu_length_and_interleaved_notifications(self):
+        at = object.__new__(USBAT)
+        at.lines, at.stk_event, at.sms_pending = b'', None, False
+        events = []
+        at.sms_event = events.append
+        at._observe(b'+CMT: ,4\r\n+CMTI: "SM",7\r\n02912101020304\r\n')
+        self.assertEqual(events, [('stored', '+CMTI: "SM",7'),
+                                  ('direct', bytes.fromhex('02912101020304'))])
+        with self.assertLogs(level='WARNING'):
+            at._observe(b'+CMT: ,4\r\n00010203\r\n')
+        self.assertEqual(len(events), 2)
+
+    def test_incomplete_sms_does_not_capture_an_at_response_pdu(self):
+        at = object.__new__(USBAT)
+        at.lines, at.stk_event, at.sms_pending = b'', None, False
+        events = []
+        at.sms_event = events.append
+        at._observe(b'+CMT: ,4\r\n+CMGR: 0,,4\r\n0001020304\r\nOK\r\n')
+        self.assertEqual(events, [])
+        self.assertFalse(at.sms_pending)
+
     def test_vendor_refresh_notification_survives_split_usb_reads(self):
         at = object.__new__(USBAT)
         at.lines, at.stk_event, at.sms_pending = b'', None, False

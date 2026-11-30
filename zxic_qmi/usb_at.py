@@ -62,12 +62,23 @@ class USBAT:
         while b'\n' in self.lines:
             line,self.lines=self.lines.split(b'\n',1)
             line=line.strip()
-            if self.sms_pending and re.fullmatch(rb'[0-9a-fA-F]+', line) and len(line)%2 == 0:
-                self.sms_pending=False
-                if self.sms_event: self.sms_event(('direct', bytes.fromhex(line.decode('ascii'))))
-                continue
+            if self.sms_pending and line:
+                if re.fullmatch(rb'[0-9a-fA-F]+', line) and len(line)%2 == 0:
+                    pdu=bytes.fromhex(line.decode('ascii'))
+                    length=self.sms_pending
+                    self.sms_pending=False
+                    if pdu and len(pdu)-1-pdu[0] == length:
+                        if self.sms_event: self.sms_event(('direct', pdu))
+                    else:
+                        logging.warning('direct SMS PDU length does not match notification')
+                    continue
+                if not line.startswith((b'+CMTI:', b'+CUSD:', b'+ZUPCI:', b'+ZUEND:', b'+ZCARDATR:', b'+ZREFRESHIND:')):
+                    self.sms_pending=False
             if line.startswith(b'+CMT:'):
-                self.sms_pending=True
+                match=re.fullmatch(rb'\+CMT:\s*(?:"[^"]*"|[^,]*)\s*,\s*(\d+)\s*', line)
+                self.sms_pending=int(match.group(1)) if match else False
+                if not self.sms_pending:
+                    logging.warning('unsupported direct SMS notification header')
                 continue
             if line.startswith(b'+CMTI:') and self.sms_event:
                 self.sms_event(('stored', line.decode('ascii')))
