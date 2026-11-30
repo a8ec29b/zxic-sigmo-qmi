@@ -64,6 +64,8 @@ SIM 存储的 QMI Raw Write 通过 `CMGW` 支持已发送和未发送 PDU；接�
 
 固件 `zte_ufi` 包含 `ZREFRESHIND` 与 `zrefreshind_auto_act RESTART` 字符串；在独立 USB AT 接口上查询 `AT+ZREFRESHIND=?` 和 `AT+ZREFRESHIND?` 均返回 CME 6003。该名称可能对应厂商内部的通知处理，但尚未观察到实际通知，也不知道其字段或 USB 路由。桥接会记录收到的 `+ZREFRESHIND:` 行，供后续分析；该记录不产生 QMI refresh 事件，也不代表监听功能已实现。
 
+对 SHA-256 为 `d0b4f404ae20d805b0ca749bb7b626ea75a1ce8f149afe4060a4d02a03549fc5` 的 `zte_ufi` 静态分析：地址 `0x15060` 附近将 `ZREFRESHIND` 注册到 Thumb 处理函数 `0x1aee8`；该函数检查内部初始化状态和 `need_restart_when_sim_insert`，再发送内部消息或触发重启路径，未见其使用输入参数解析文件列表。此结果不证明基带通知本身不包含参数，也不证明通知会转发到 USB AT 口；还不能将它转换成具体文件的 QMI refresh 事件。
+
 Sigmo 使用的主 USIM PIN1 验证、PUK 解锁、PIN 开关及修改请求现分别转为 `CPIN`、`CLCK` 和 `CPWD`。只接受数字凭据和主配置会话，不自动重试；已用模拟 AT 响应验证命令和部分明确的 CME 错误映射，未对实卡执行 PIN 操作。设备对锁卡时 EF.DIR 的访问、锁卡后的重试次数和固件实际错误码仍需实机确认，不能宣称 PIN 管理已端到端通过。
 
 当前 0581 固件的 `ZRAP?` 返回四个计数；厂商程序将第一个和第三个用于 PIN1 和 PUK1 的剩余次数。实机查询得到 `3,3,10,10`，与厂商状态的 PIN1 3 次、PUK1 10 次一致；`CLCK="SC",2` 返回 0。桥将这两个查询与 CPIN 状态结合，只有状态及两项次数均有来源时才填写 QMI PIN1 信息。独占 QMI 的 qmicli 已实机读到 PIN1 disabled、PIN 3 次和 PUK 10 次；锁定状态及其他固件的行为仍待验证，不支持这些查询时维持未知。
