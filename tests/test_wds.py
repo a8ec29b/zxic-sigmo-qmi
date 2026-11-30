@@ -139,7 +139,7 @@ class WDSTest(unittest.TestCase):
             running = False
             closed = False
 
-            def start(self, mux):
+            def start(self, mux, family=None):
                 self.running = True
                 return context, ipaddress.IPv6Interface('2001:db8::1/64')
 
@@ -172,7 +172,7 @@ class WDSTest(unittest.TestCase):
                 return super().at(command)
         class Relay:
             running = False
-            def start(self, mux, cid=None):
+            def start(self, mux, cid=None, family=None):
                 self.mux = mux
                 self.running = True
                 return runtime_contexts(f'+CGCONTRDP: {cid},6,"ims","fe80::{cid}"')[0], \
@@ -256,6 +256,27 @@ class WDSTest(unittest.TestCase):
         with self.assertRaises(Malformed):
             wds.request(1, 0x20, {0x14: b'ims', 0x19: b'\x04\x06'})
 
+    def test_unspecified_family_reports_negotiated_ipv4_and_checks_mux(self):
+        context, = runtime_contexts('+CGCONTRDP: 2,6,"ims","10.23.1.2"')
+        class Relay:
+            running = False
+            def start(self, mux, family=None):
+                self.family = family
+                self.running = True
+                return context, ipaddress.IPv4Interface('10.23.1.2/30')
+            def close(self):
+                self.running = False
+        relays = [Relay(), Relay()]
+        wds = WDS(AT(), relay_factory=iter(relays).__next__)
+        wds.bindings.update({1: 2, 2: 2})
+        handle = dict(wds.request(1, 0x20, {0x14: b'ims', 0x19: b'\x08'}))[1]
+        self.assertIsNone(relays[0].family)
+        with self.assertRaises(Unsupported):
+            wds.request(2, 0x20, {0x14: b'ims', 0x19: b'\x08'})
+        self.assertFalse(relays[1].running)
+        self.assertTrue(relays[0].running)
+        wds.request(1, 0x21, {1: handle})
+
     def test_ims_session_requires_live_relay_and_releases_it(self):
         class ActiveAT(AT):
             def at(self, command):
@@ -269,7 +290,7 @@ class WDSTest(unittest.TestCase):
         class Relay:
             running = False
             closed = False
-            def start(self, mux, cid=None):
+            def start(self, mux, cid=None, family=None):
                 self.mux = mux
                 self.cid = cid
                 self.running = True

@@ -145,6 +145,38 @@ class IMSRelayTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'another active PDP'):
                 relay.start(2, cid=2, family=4)
 
+    def test_automatic_family_uses_available_ipv4(self):
+        context, = runtime_contexts('+CGCONTRDP: 2,5,"ims","10.23.1.2"')
+        definition = SimpleNamespace(cid=2)
+        relay = IMSRelay(MagicMock(), 'serial', '192.0.2.1', '192.0.2.2', 1234)
+        def command(args, **kwargs):
+            if args[-5:] == ['ip', '-o', '-4', 'addr', 'show']:
+                return SimpleNamespace(stdout='16: wan2 inet 10.23.1.2/30 scope global wan2\n')
+            return SimpleNamespace(stdout='Iface Destination Gateway Flags\n')
+        with (patch('zxic_qmi.ims_relay.active_runtime_contexts', return_value=[(definition, context)]),
+              patch('zxic_qmi.ims_relay.subprocess.run', side_effect=command),
+              patch('zxic_qmi.ims_relay.subprocess.Popen'),
+              patch('zxic_qmi.ims_relay.socket.socket'),
+              patch('zxic_qmi.ims_relay.handshake'),
+              patch('zxic_qmi.qmap_router.os.open', side_effect=OSError('stop before forwarding'))):
+            with self.assertRaisesRegex(OSError, 'stop before forwarding'):
+                relay.start(2, cid=2, family=None)
+        self.assertEqual(str(relay.local), '10.23.1.2/30')
+
+    def test_automatic_family_does_not_hide_ambiguous_ipv6_addresses(self):
+        ipv4, ipv6 = runtime_contexts('+CGCONTRDP: 2,5,"ims","10.23.1.2"\r\n'
+                                      '+CGCONTRDP: 2,5,"ims","fe80::1234"')
+        definition = SimpleNamespace(cid=2)
+        proc = ('20010db8000000000000000000001234 06 40 00 80 wan2\n'
+                '20010db9000000000000000000001234 06 40 00 80 wan2\n')
+        relay = IMSRelay(MagicMock(), 'serial', '192.0.2.1', '192.0.2.2', 1234)
+        with (patch('zxic_qmi.ims_relay.active_runtime_contexts',
+                    return_value=[(definition, ipv4), (definition, ipv6)]),
+              patch('zxic_qmi.ims_relay.subprocess.run', return_value=SimpleNamespace(stdout=proc)) as run):
+            with self.assertRaisesRegex(RuntimeError, 'uniquely match'):
+                relay.start(2, cid=2, family=None)
+        self.assertEqual(run.call_count, 1)
+
     def test_resources_allow_separate_families_of_one_pdp(self):
         resources = RelayResources(46001)
         ipv4 = ipaddress.ip_address('10.23.1.2')
@@ -159,9 +191,10 @@ class IMSRelayTests(unittest.TestCase):
         remote = MagicMock()
         udp = MagicMock()
         relay = IMSRelay(MagicMock(), 'serial', '192.0.2.1', '192.0.2.2', 1234)
-        with (patch('zxic_qmi.ims_relay.active_runtime_contexts', return_value=[(SimpleNamespace(cid=2), object())]),
+        with (patch('zxic_qmi.ims_relay.active_runtime_contexts', return_value=[(SimpleNamespace(cid=2),
+                    runtime_contexts('+CGCONTRDP: 2,6,"ims","fe80::1"')[0])]),
               patch('zxic_qmi.ims_relay.subprocess.run', return_value=SimpleNamespace(stdout='entry wan2')),
-              patch('zxic_qmi.ims_relay.ipv6_interface', return_value=address),
+              patch('zxic_qmi.ims_relay.ipv6_interfaces', return_value=[address]),
               patch('zxic_qmi.ims_relay.subprocess.Popen', return_value=remote),
               patch('zxic_qmi.ims_relay.socket.socket', return_value=udp),
               patch('zxic_qmi.ims_relay.handshake'),

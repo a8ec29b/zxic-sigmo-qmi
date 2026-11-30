@@ -119,14 +119,14 @@ def runtime_contexts(response):
     return contexts
 
 
-def ipv6_interface(context, interface, proc_if_inet6):
+def ipv6_interfaces(context, interface, proc_if_inet6):
     """Find the global address belonging to a PDP's reported IPv6 identifier.
 
     The caller must establish that interface belongs to context.cid.
     """
     local = context.local
     if not isinstance(local, ipaddress.IPv6Address):
-        return None
+        return []
     matches = []
     for line in proc_if_inet6.splitlines():
         fields = line.split()
@@ -140,6 +140,11 @@ def ipv6_interface(context, interface, proc_if_inet6):
             continue
         if (local.is_link_local and address.packed[8:] == local.packed[8:]) or address == local:
             matches.append(ipaddress.IPv6Interface(f'{address}/{prefix}'))
+    return matches
+
+
+def ipv6_interface(context, interface, proc_if_inet6):
+    matches = ipv6_interfaces(context, interface, proc_if_inet6)
     return matches[0] if len(matches) == 1 else None
 
 

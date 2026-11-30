@@ -125,14 +125,14 @@ class WDS:
             preference = tlvs.get(0x19)
             if preference is not None and len(preference) != 1:
                 raise Malformed()
-            if preference is not None and preference[0] not in (4, 6):
+            if preference is not None and preference[0] not in (4, 6, 8):
                 raise Unsupported()
-            selected = preference[0] if preference is not None else None
+            selected = preference[0] if preference is not None and preference[0] in (4, 6) else None
             configured = self.families.get(client)
             if selected is not None and configured is not None and selected != configured:
                 raise Unsupported()
-            family = selected or configured or 6
-            if any(self.bindings.get(owner) == self.bindings[client] and session[3].version == family
+            family = selected or configured
+            if family is not None and any(self.bindings.get(owner) == self.bindings[client] and session[3].version == family
                    for owner, session in self.sessions.items()):
                 raise Unsupported()
             if tlvs.get(0x30, b'\x01') != b'\x01' or tlvs.get(0x35, b'\x01') != b'\x01':
@@ -154,12 +154,15 @@ class WDS:
                 options = {}
                 if profile is not None:
                     options['cid'] = profile[0]
-                if family == 4:
-                    options['family'] = 4
+                if family != 6:
+                    options['family'] = family
                 context, address = relay.start(self.bindings[client], **options)
             except (OSError, subprocess.SubprocessError, TimeoutError) as error:
                 raise RuntimeError('cannot start IMS relay') from error
-            if profile is not None and profile[0] != context.cid:
+            if ((profile is not None and profile[0] != context.cid) or
+                    (family is not None and family != address.version) or
+                    any(self.bindings.get(owner) == self.bindings[client] and session[3].version == address.version
+                        for owner, session in self.sessions.items())):
                 relay.close()
                 raise Unsupported()
             handle = self.next_handle

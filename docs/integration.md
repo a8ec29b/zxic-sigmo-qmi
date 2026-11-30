@@ -222,4 +222,4 @@ WDS 现允许不同 mux 的多个 IPv6 IMS 会话，各会话按指定 CID 选�
 
 IMS WDS 会话现支持 IPv4，以及同一 mux 上分别由两个客户端管理的 IPv4 / IPv6；IPv4 从设备 `ip -o -4 addr show` 和 `/proc/net/route` 匹配唯一地址和前缀，拒绝默认路由接口以及其他活动 PDP 报告相同地址的情况。WDS IPv4 地址、掩码、网关和 DNS 的运行参数编码、双栈分派与独立关闭已做本地模拟测试。当前卡没有活动蜂窝 IPv4 地址，尚未验证设备端 IPv4 收发、地址所有权或防火墙行为；这些检查不能证明所有厂商进程均不使用该地址。普通上网 PDP 和自主激活仍待实现。
 
-WDS Start Network 可直接使用请求中的 IPv4 或 IPv6 偏好，即使该客户端没有先发送 Set Client IP Family；若两者均指定但互相冲突则拒绝。地址族选择和冲突处理已通过模拟测试，未明确指定时仍沿用 IPv6 默认行为。
+WDS Start Network 可直接使用请求中的 IPv4 或 IPv6 偏好，即使该客户端没有先发送 Set Client IP Family；若两者均指定但互相冲突则拒绝。地址族选择和冲突处理已通过模拟测试；未明确指定或请求 unspecified 时，根据活动 PDP 与接口匹配结果优先选择 IPv6，IPv6 无匹配时尝试 IPv4，多个 IPv6 匹配则拒绝。该自动选择尚未在 IPv4 蜂窝承载上验证。
