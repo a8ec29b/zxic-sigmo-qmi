@@ -52,7 +52,7 @@ SIM 存储的 QMI Raw Write 通过 `CMGW` 支持已发送和未发送 PDU；接�
 
 棒内当前运行 `/tmp/zxct-ims --webui`。它需要在 Sigmo IMS 路径实际接管后移除；`zxic-chnct-ims/deploy/uninstall-autostart.sh` 记录了其安装入口及卸载行为。旧项目已有 `AT+ZPDPACT` 激活 IMS、`AT+ZSIM` 鉴权和设备端 IPv6 转发的实验结果，但不能把 ECM 或 TUN 直接视作 QMAP。Sigmo 的 VoLTE QMI 路径要求相应数据接口和 mux 语义，需一并实现并验证。
 
-当前卡状态来自 `AT+CPIN?` 和 `AT+CRSM` 读取的 EF.DIR，只有唯一 USIM 应用时才标记主应用。QMI 文件读取支持 MF 下的 EF.DIR、EF.ICCID、EF.ARR、唯一 USIM 应用的直接子文件及其 DF.TELECOM 子文件；属性查询仅转换已识别的 EF.ARR 规则。当前 One NZ 卡对 DF.TELECOM 下的 EF.PSISMSC 返回 `6A82`，因此尚未实证读取该文件或其访问规则。ISIM、其他文件路径和复杂访问规则仍待实现。未知 PIN 状态和重试次数保持未知；`AT+ZATR?` 和 `AT+ATR?` 均不支持。固件的 `AT+ZCARDATR?` 在通知开启时同时返回开关和真实 ATR；转译进程读取该值并通过 QMI UIM Get ATR 返回。Sigmo 已据此识别 eUICC。
+当前卡状态来自 `AT+CPIN?` 和 `AT+CRSM` 读取的 EF.DIR，只有唯一 USIM 应用时才标记主应用。QMI 文件读取支持 MF 下的 EF.DIR、EF.ICCID、EF.ARR、唯一 USIM 应用的直接子文件及其 DF.TELECOM 子文件；对显式指定、确实存在于 EF.DIR 的 ISIM AID，也支持相同应用文件路径。属性查询仅转换已识别的 EF.ARR 规则。当前 One NZ 卡对 DF.TELECOM 下的 EF.PSISMSC 返回 `6A82`，因此尚未实证读取该文件或其访问规则；当前卡没有 ISIM，ISIM 文件读取和属性仅通过模拟测试。卡状态中的 ISIM 应用、其他文件路径和复杂访问规则仍待实现。未知 PIN 状态和重试次数保持未知；`AT+ZATR?` 和 `AT+ATR?` 均不支持。固件的 `AT+ZCARDATR?` 在通知开启时同时返回开关和真实 ATR；转译进程读取该值并通过 QMI UIM Get ATR 返回。Sigmo 已据此识别 eUICC。
 
 2026-11-30 加载该路径后，Sigmo 的 IMS 侧查询记录了 `6A82`，与独立 AT 端口一次选择该文件的结果一致；另一次独立查询返回了 `6F00`。启动期间另有一次同一文件的 QMI 查询超时，原因未确定。路径选择已到达实体卡，但这不足以证明目标文件存在时的读取、访问规则解析或所有并发情况下的结果。
 

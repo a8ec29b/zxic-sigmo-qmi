@@ -263,6 +263,62 @@ class UIMTest(unittest.TestCase):
         self.assertTrue(uim.closed)
         uim.shutdown()
 
+    def test_isim_file_access_uses_explicit_directory_aid(self):
+        isim = bytes.fromhex('A000000087100401')
+        class Card(UIM):
+            def directory_applications(self):
+                return [bytes.fromhex('A000000087100201'), isim]
+            def open(self, tlvs):
+                self.opened = tlvs[0x10]
+                return [(0x10, b'\x01')]
+            def close(self, tlvs):
+                return []
+            def send(self, tlvs):
+                command = tlvs[2][2:]
+                self.commands.append(command)
+                result = bytes.fromhex('620582014183026F029000') if command[1] == 0xA4 else b'abc\x90\x00'
+                return [(0x10, struct.pack('<H', len(result)) + result)]
+        uim = Card(FakeAT())
+        uim.commands = []
+        session = b'\x04' + bytes([len(isim)]) + isim
+        with uim.file_access({1: session, 2: bytes.fromhex('026F04003FFF7F')}) as (file_id, read):
+            self.assertEqual(read(176, file_id, 0, 0, 3), (b'\x90\x00', b'abc'))
+        self.assertEqual(uim.opened, bytes([len(isim)]) + isim)
+        self.assertEqual(uim.commands, [bytes.fromhex('00A40004026F02'), bytes.fromhex('00B0000003')])
+        from zxic_qmi.uim import Unsupported
+        with self.assertRaises(Unsupported):
+            with uim.file_access({1: session[:-1] + b'\x02', 2: bytes.fromhex('026F04003FFF7F')}):
+                pass
+        uim.shutdown()
+
+    def test_isim_attributes_return_card_access_rules(self):
+        isim = bytes.fromhex('A000000087100401')
+        class Card(UIM):
+            def directory_applications(self):
+                return [isim]
+            def open(self, tlvs):
+                return [(0x10, b'\x01')]
+            def close(self, tlvs):
+                return []
+            def send(self, tlvs):
+                command = tlvs[2][2:]
+                if command[1] == 0xA4:
+                    result = {
+                        b'\x6f\x02': '62178202412183026F028A01058B036F060580020009880138',
+                        b'\x6f\x06': '621A8205422100361683026F068A01058B036F0614800204A48801B8',
+                    }[command[-2:]]
+                else:
+                    result = '800102A40683010A950108800101A406830101950108'
+                response = bytes.fromhex(result + '9000')
+                return [(0x10, struct.pack('<H', len(response)) + response)]
+        uim = Card(FakeAT())
+        session = b'\x04' + bytes([len(isim)]) + isim
+        attrs = dict(uim.file_attributes({1: session, 2: bytes.fromhex('026F04003FFF7F')}))
+        self.assertEqual(attrs[0x10], b'\x90\x00')
+        self.assertEqual(struct.unpack('<HH', attrs[0x11][:4]), (9, 0x6f02))
+        self.assertEqual(attrs[0x11][9:15], bytes.fromhex('040100040800'))
+        uim.shutdown()
+
     def test_increase_security_is_not_append_security(self):
         uim = UIM(FakeAT())
         fcp = bytes.fromhex('621482054621000a0283022f008b032f060180020014')

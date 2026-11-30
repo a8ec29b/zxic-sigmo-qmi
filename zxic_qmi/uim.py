@@ -329,7 +329,7 @@ class UIM:
         except RuntimeError:
             return unknown
 
-    def usim_applications(self):
+    def directory_applications(self):
         sw, fcp = self.crsm(192, 0x2F00, 0, 0, 15)
         if sw != b'\x90\x00':
             raise RuntimeError('cannot read EF.DIR attributes')
@@ -361,9 +361,12 @@ class UIM:
                     if tag != 0x61:
                         continue
                     aid = dict(_ber_items(template)).get(0x4F, b'')
-                    if aid.startswith(bytes.fromhex('A0000000871002')):
+                    if aid:
                         apps.append(aid)
         return apps
+
+    def usim_applications(self):
+        return [aid for aid in self.directory_applications() if aid.startswith(bytes.fromhex('A0000000871002'))]
 
     def slot_status(self):
         state = self.pin_state()
@@ -385,10 +388,17 @@ class UIM:
         path = value[3:]
         if session[0] not in (0, 4) or path not in (b'\x00\x3f\xff\x7f', b'\x00\x3f\xff\x7f\x10\x7f'):
             raise Unsupported()
-        apps = self.usim_applications()
-        if len(apps) != 1 or (session[0] == 4 and not session[2:]) or (session[2:] and session[2:] != apps[0]):
-            raise Unsupported()
-        channel = self.open({0x10: bytes([len(apps[0])]) + apps[0]})[0][1][0]
+        aid = session[2:]
+        if session[0] == 4 and aid.startswith(bytes.fromhex('A0000000871004')):
+            apps = self.directory_applications()
+            if apps.count(aid) != 1:
+                raise Unsupported()
+        else:
+            apps = self.usim_applications()
+            if len(apps) != 1 or (session[0] == 4 and not aid) or (aid and aid != apps[0]):
+                raise Unsupported()
+            aid = apps[0]
+        channel = self.open({0x10: bytes([len(aid)]) + aid})[0][1][0]
         try:
             selected_id, selected_fcp = None, None
 
@@ -404,7 +414,7 @@ class UIM:
                     return apdu(bytes([0, command, p1, p2, p3]) + (data or b''))
                 selected_id, selected_fcp = None, None
                 if len(path) > 4:
-                    sw, selected = apdu(b'\x00\xa4\x04\x04' + bytes([len(apps[0])]) + apps[0])
+                    sw, selected = apdu(b'\x00\xa4\x04\x04' + bytes([len(aid)]) + aid)
                     if sw[0] in (0x61, 0x9F):
                         sw, selected = apdu(bytes([0, 0xC0, 0, 0, sw[1]]))
                     if sw != b'\x90\x00':
