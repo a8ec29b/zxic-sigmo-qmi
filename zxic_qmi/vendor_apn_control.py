@@ -53,7 +53,7 @@ class VendorAPNControl:
         return [(state['APN_configtmp' + str(index)],
                  state['ipv6_APN_configtmp' + str(index)]) for index in range(20)]
 
-    def create(self, name, apn):
+    def create(self, name, apn, used_indices=()):
         """Append a dual-stack APN with no authentication and return its slot."""
         self.login()
         before = self.state()
@@ -63,6 +63,10 @@ class VendorAPNControl:
         limit = int(before['apn_num_preset'] or 10)
         if occupied != list(range(index)) or index >= min(limit, 20):
             raise RuntimeError('vendor APN list has no appendable slot')
+        if 128 + 2 * index in used_indices or 129 + 2 * index in used_indices:
+            raise RuntimeError('vendor APN identifier conflicts with a PDP context')
+        if not name or not apn or '($)' in name or '($)' in apn:
+            raise ValueError('invalid vendor APN name or APN')
         if any(entry.split('($)', 1)[0] == name for record in records for entry in record if entry):
             raise RuntimeError('vendor APN name already exists')
         values = {'goformId': 'APN_PROC_EX', 'apn_action': 'save', 'apn_mode': 'manual',

@@ -11,13 +11,14 @@ from .vendor_apn import qmi_vendor_profiles, vendor_families
 
 
 class WDS:
-    def __init__(self, at, wda=None, relay_factory=None, vendor_profiles=None):
+    def __init__(self, at, wda=None, relay_factory=None, vendor_profiles=None, vendor_control=None):
         self.at = at
         self.wda = wda
         self.bindings = {}
         self.families = {}
         self.relay_factory = relay_factory
         self.vendor_profiles = vendor_profiles
+        self.vendor_control = vendor_control
         self.sessions = {}
         self.next_handle = 1
         self.disconnected = set()
@@ -296,6 +297,35 @@ class WDS:
                 raise Unsupported()
             self.families[client] = family[0]
             return []
+        if message == 0x27 and self.vendor_control is not None:
+            if set(tlvs) - {1, 0x10, 0x11, 0x14, 0x1b, 0x1c, 0x1d, 0x2f, 0xdd}:
+                raise Unsupported()
+            for tag, size in ((1, 1), (0x11, 1), (0x1d, 1), (0x2f, 1), (0xdd, 8)):
+                if tag in tlvs and len(tlvs[tag]) != size:
+                    raise Malformed()
+            if (tlvs[1] != b'\0' or tlvs.get(0x11) != b'\x03' or
+                    tlvs.get(0x1d, b'\0') != b'\0' or tlvs.get(0x2f, b'\0') != b'\0' or
+                    int.from_bytes(tlvs.get(0xdd, b'\0' * 8), 'little') != 0 or
+                    tlvs.get(0x1b, b'') or tlvs.get(0x1c, b'')):
+                raise Unsupported()
+            name = tlvs[0x10].decode('utf-8')
+            apn = tlvs[0x14].decode('ascii')
+            definitions, _ = self.profiles()
+            index = self.vendor_control.create(name, apn, {item.cid for item in definitions})
+            return [(1, bytes((0, 128 + 2 * index)))]
+        if message == 0x29 and self.vendor_control is not None:
+            profile = tlvs[1]
+            if len(profile) != 2:
+                raise Malformed()
+            if set(tlvs) != {1} or profile[0] != 0:
+                raise Unsupported()
+            _, vendor = self.profiles()
+            item = vendor.get(profile[1])
+            if (item is None or item.family != 4 or vendor_families(item, vendor) != {4, 6} or
+                    item.authentication != 'none' or item.username):
+                raise Unsupported()
+            self.vendor_control.delete_last(item.index, item.name)
+            return []
         if message == 0x2A:
             profile_type = tlvs.get(0x10, b'\0')
             if len(profile_type) != 1:
@@ -305,7 +335,11 @@ class WDS:
             definitions, vendor = self.profiles()
             entries = [bytes((0, item.cid, 0)) for item in definitions]
             for qmi_id, item in vendor.items():
-                name = f'{item.name} (IPv{item.family})'.encode('utf-8')
+                if self.vendor_control is not None and item.family == 6 and vendor_families(item, vendor) == {4, 6}:
+                    continue
+                family = ('IPv4v6' if self.vendor_control is not None and
+                          vendor_families(item, vendor) == {4, 6} else f'IPv{item.family}')
+                name = f'{item.name} ({family})'.encode('utf-8')
                 if len(name) > 255:
                     raise RuntimeError('vendor APN name is too long')
                 entries.append(bytes((0, qmi_id, len(name))) + name)
@@ -322,9 +356,10 @@ class WDS:
                 values = [(0x14, definition.apn.encode('ascii'))]
                 pdp_type = {'IP': 0, 'IPV6': 2, 'IPV4V6': 3, 'NON-IP': 4}.get(definition.pdp_type)
             elif (item := vendor.get(profile[1])) is not None:
-                values = [(0x10, f'{item.name} (IPv{item.family})'.encode('utf-8')),
-                          (0x14, item.apn.encode('ascii'))]
                 families = vendor_families(item, vendor)
+                family = 'IPv4v6' if self.vendor_control is not None and len(families) == 2 else f'IPv{item.family}'
+                values = [(0x10, f'{item.name} ({family})'.encode('utf-8')),
+                          (0x14, item.apn.encode('ascii'))]
                 pdp_type = 3 if len(families) == 2 else (0 if item.family == 4 else 2)
                 auth = {'none': 0, 'pap': 1, 'chap': 2, 'pap_chap': 3}.get(item.authentication)
                 if auth is not None:

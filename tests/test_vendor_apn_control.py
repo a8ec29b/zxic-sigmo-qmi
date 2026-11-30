@@ -56,6 +56,16 @@ class VendorAPNControlTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'could not be verified'):
             control.create('b', 'b.example')
 
+    def test_create_checks_pdp_identifier_collision_before_writing(self):
+        control = VendorAPNControl('serial', '192.0.2.1')
+        control.login = Mock()
+        control.request = Mock()
+        a = entry('a', 'a.example')
+        control.state = Mock(return_value=state({0: (a, a)}))
+        with self.assertRaisesRegex(RuntimeError, 'conflicts'):
+            control.create('b', 'b.example', {130})
+        control.request.assert_not_called()
+
 
 if __name__ == '__main__':
     unittest.main()

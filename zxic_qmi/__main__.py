@@ -22,6 +22,7 @@ from .ussd import VoiceUSSD
 from .ims_relay import IMSRelay, RelayResources
 from .qmap_router import QmapRouterPool
 from .vendor_apn import read_vendor_apns
+from .vendor_apn_control import VendorAPNControl
 
 
 def main():
@@ -58,15 +59,18 @@ def main():
         wda = WDA(data_paths[0], at.port) if len(data_paths) == 1 else None
         relay_factory = None
         vendor_profiles = None
+        vendor_control = None
         if args.experimental_ims_relay:
             config = json.loads(args.experimental_ims_relay.read_text())
             serial = (at.path / 'serial').read_text().strip()
             router_pool = QmapRouterPool()
             relay_resources = RelayResources(config['port'])
             vendor_profiles = lambda: read_vendor_apns(serial)
+            if config.get('vendor_apn_write') is True:
+                vendor_control = VendorAPNControl(serial, config['peer'])
             relay_factory = lambda: IMSRelay(at, serial, config['host'], config['peer'], config['port'],
                                              router_pool=router_pool, resources=relay_resources)
-        wds = WDS(at, wda, relay_factory, vendor_profiles)
+        wds = WDS(at, wda, relay_factory, vendor_profiles, vendor_control)
         control = Control(cat, wms, voice, wds, wda, uim, nas)
         scan = NetworkScan(args.device)
         dispatcher = Dispatcher(uim, dms, control, nas, cat=cat, wms=wms, scan=scan, voice=voice, wds=wds, wda=wda)

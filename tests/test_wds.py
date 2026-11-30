@@ -2,6 +2,7 @@ import struct
 import ipaddress
 import tempfile
 import unittest
+from unittest.mock import Mock
 from pathlib import Path
 
 from test_uim import decode_response
@@ -451,6 +452,29 @@ class WDSTest(unittest.TestCase):
             self.assertEqual(settings[0x1b], b'alice')
             with self.assertRaises(Unsupported):
                 wds.request(1, 0x20, {0x31: bytes([140])})
+
+    def test_experimental_vendor_profile_create_list_and_delete(self):
+        record = 'test($)web($)($)*99#($)none($)($)cipher($)IPv4v6'
+        profiles = parse_vendor_apns({'APN_config6': record, 'ipv6_APN_config6': record})
+        control = Mock()
+        control.create.return_value = 6
+        wds = WDS(AT(), vendor_profiles=lambda: profiles, vendor_control=control)
+        fields = {1: b'\0', 0x10: b'test', 0x11: b'\x03', 0x14: b'web',
+                  0x2f: b'\0', 0xdd: b'\0' * 8}
+        self.assertEqual(wds.request(1, 0x27, fields), [(1, bytes((0, 140)))])
+        control.create.assert_called_once_with('test', 'web', {1, 2})
+        listing = dict(wds.request(1, 0x2A, {}))[1]
+        self.assertEqual(listing[0], 3)
+        self.assertIn(bytes((0, 140)), listing)
+        self.assertNotIn(bytes((0, 141)), listing)
+        self.assertEqual(wds.request(1, 0x29, {1: bytes((0, 140))}), [])
+        control.delete_last.assert_called_once_with(6, 'test')
+        with self.assertRaises(Unsupported):
+            wds.request(1, 0x29, {1: bytes((0, 141))})
+        for tag, value in ((0x1d, b'\x01'), (0x2f, b'\x01'), (0xdd, b'\x01' + b'\0' * 7)):
+            with self.assertRaises(Unsupported):
+                wds.request(1, 0x27, fields | {tag: value})
+        control.create.assert_called_once()
 
     def test_profile_discovery_and_settings_match_current_pdp_definitions(self):
         wds = WDS(AT())

@@ -12,6 +12,8 @@
 
 需要在本机终端进行 Sigmo 发现测试时，可在仓库目录运行 `pkexec "$PWD/scripts/experiment-bridge.sh" 3-4`，将 `3-4` 换成实际 USB sysfs 设备名。脚本临时加载实验模块、启动转译进程，并把该 QMI 节点交给执行者访问；终端中按 Ctrl+C 会停止进程并尝试卸载模块。它尚未完成数据接口或所有 QMI 服务，不适用于日常使用。
 
+实验 IMS 转发配置中可设置 `"vendor_apn_write": true`，启用通过厂商管理服务创建和删除 APN 的部分 WDS 转译。当前仅支持无认证、启用、APN 类型为零的双栈配置，以及删除非默认的末尾双栈配置；其他请求返回不支持。该路径需要设备厂商管理服务运行，不能作为停用厂商服务后的最终方案。Sigmo 正在直接使用 QMI 端口时，不要并发使用其他直接 QMI 客户端。
+
 需要多次重启时，可在本机终端运行 `pkexec "$PWD/scripts/bridge-supervisor.py" 3-4` 并保持终端打开。管理器以 root 启动本工作区的实验桥，控制接口只允许启动它的用户请求状态和重启：`scripts/bridge-control.py status`、`scripts/bridge-control.py restart`。桥日志位于 `/run/user/<用户ID>/zxic-sigmo-qmi-bridge.log`；在管理器终端按 Ctrl+C 会停止桥并退出。
 
 设备需要其他 APDU 命令格式时，可在启动管理器或实验桥时添加 `--sim-command zsim-quoted`、`--sim-command csim` 或 `--sim-command csim-quoted`；不指定时使用 `zsim`。管理器重启桥时保留这一选择。CSIM 模式尚未实机验证，不会自动切换或重发失败的 APDU。 可选的实验性 `--sim-command auto` 会在启动时按顺序尝试各格式，发送 SELECT MF 到 SIM 基本通道；这会改变当前文件选择，可能影响其他 SIM 应用。仅在设备明确拒绝 AT 命令时尝试下一格式，结果不明时停止桥接自动重试，需检查后手动重启。探测成功只表明该次选择成功，不能证明逻辑通道、鉴权、eSIM 或 STK 可用。
