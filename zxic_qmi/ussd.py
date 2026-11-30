@@ -105,6 +105,8 @@ class VoiceUSSD:
             if req.tlvs:
                 raise Malformed()
             self.at.at('AT+CUSD=2')
+            while not self.notifications.empty():
+                self.notifications.get()
             if self.pending:
                 self.out.append(self.pending.response(error=3))
             self.pending = self.deadline = None

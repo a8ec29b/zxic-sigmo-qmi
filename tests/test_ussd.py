@@ -93,6 +93,24 @@ class VoiceUSSDTest(unittest.TestCase):
         self.assertEqual(len(frames), 1)
         self.assertNotEqual(self.values(frames[0])[2], b'\0\0\0\0')
 
+    def test_cancel_discards_queued_response_before_new_session(self):
+        self.voice.request(self.req(3, {0x16: b'\1'}))
+        self.voice.request(self.req(0x3a, {1: b'\1\5*123#'}))
+        self.voice.notifications.put('+CUSD: 1,"Old menu",15')
+        self.at.on_command = lambda command: (
+            self.voice.notifications.put('+CUSD: 2') if command == 'AT+CUSD=2' else None
+        )
+        self.voice.request(self.req(0x3c))
+        self.voice.request(self.req(0x3a, {1: b'\1\5*456#'}, transaction=8))
+        cancelled = self.voice.poll()
+        self.assertEqual(len(cancelled), 1)
+        self.assertEqual(cancelled[0][7:11], b'\x07\x00\x3a\x00')
+        self.assertFalse(self.voice.waiting)
+        self.voice.notifications.put('+CUSD: 0,"New result",15')
+        frames = self.voice.poll()
+        self.assertEqual(frames[0][7:11], b'\x08\x00\x3a\x00')
+        self.assertEqual(self.values(frames[0])[0x12], b'\1\x0aNew result')
+
     def test_unknown_network_encoding_is_not_reported_as_success(self):
         self.voice.request(self.req(0x3a, {1: b'\1\5*123#'}))
         self.voice.notifications.put('+CUSD: 0,"0041",72')
