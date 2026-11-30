@@ -66,9 +66,12 @@ class WDS:
         session = self.sessions.pop(client, None)
         if session:
             session[1].close()
-            cid = session[2].cid
-            if self.activator is not None and not any(other[2].cid == cid for other in self.sessions.values()):
-                self.activator.release(cid, session[1].interface, session[3].ip)
+            if self.activator is not None:
+                self.release_pdp(session[2].cid, session[1].interface, session[3].ip)
+
+    def release_pdp(self, cid, interface, address):
+        if self.activator is not None and not any(other[2].cid == cid for other in self.sessions.values()):
+            self.activator.release(cid, interface, address)
 
     def release(self, client):
         try:
@@ -161,8 +164,10 @@ class WDS:
                          self.bindings.get(client), self.families.get(client), sorted(tlvs))
             for owner, session in list(self.sessions.items()):
                 if not session[1].running:
-                    session[1].close()
-                    del self.sessions[owner]
+                    try:
+                        self.end_session(owner)
+                    except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as error:
+                        logging.warning('cannot release WDS session: %s', error)
                     self.disconnected.discard(owner)
                     self.runtime_snapshots.pop(owner, None)
             if self.relay_factory is None or client in self.sessions:
@@ -234,13 +239,22 @@ class WDS:
                 if family != 6:
                     options['family'] = family
                 context, address = relay.start(mux, **options)
-            except (OSError, subprocess.SubprocessError, TimeoutError) as error:
-                raise RuntimeError('cannot start IMS relay') from error
+            except Exception as error:
+                if getattr(relay, 'start_cleanup_complete', False):
+                    try:
+                        self.release_pdp(relay.context.cid, relay.interface, relay.local.ip)
+                    except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as cleanup_error:
+                        logging.warning('cannot release IMS PDP after relay failure: %s', cleanup_error)
+                if isinstance(error, (OSError, subprocess.SubprocessError, TimeoutError)):
+                    raise RuntimeError('cannot start IMS relay') from error
+                raise
             if ((cid is not None and cid != context.cid) or
                     (family is not None and family != address.version) or
                     any(self.bindings.get(owner) == mux and session[3].version == address.version
                         for owner, session in self.sessions.items())):
                 relay.close()
+                if self.activator is not None:
+                    self.release_pdp(context.cid, relay.interface, address.ip)
                 raise Unsupported()
             handle = self.next_handle
             self.next_handle = self.next_handle % 0xffffffff + 1

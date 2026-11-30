@@ -226,6 +226,7 @@ class IMSRelayTests(unittest.TestCase):
         udp.send.assert_called_once_with(b'ZXIC0' + address.ip.packed)
         udp.close.assert_called_once()
         remote.wait.assert_called_once_with(timeout=5)
+        self.assertTrue(relay.start_cleanup_complete)
 
 
 if __name__ == '__main__':

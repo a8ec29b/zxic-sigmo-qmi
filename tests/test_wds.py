@@ -30,6 +30,57 @@ class AT:
 
 
 class WDSTest(unittest.TestCase):
+    def test_failed_relay_releases_created_pdp_only_without_another_session(self):
+        context, = runtime_contexts('+CGCONTRDP: 2,6,"ims","fe80::1"')
+        address = ipaddress.IPv6Interface('2001:db8::1/64')
+
+        class FailedRelay:
+            interface = 'wan2'
+            local = address
+            start_cleanup_complete = True
+            def start(self, mux, **kwargs):
+                self.context = context
+                raise RuntimeError('relay failed')
+
+        for shared in (False, True):
+            activator = Mock()
+            wds = WDS(AT(), relay_factory=FailedRelay, activator=activator)
+            wds.bindings[1] = 2
+            if shared:
+                wds.sessions[2] = (3, type('Relay', (), {'running': True})(), context, address)
+            with self.assertRaisesRegex(RuntimeError, 'relay failed'):
+                wds.request(1, 0x20, {0x14: b'ims', 0x19: b'\x04'})
+            if shared:
+                activator.release.assert_not_called()
+            else:
+                activator.release.assert_called_once_with(2, 'wan2', address.ip)
+
+        FailedRelay.start_cleanup_complete = False
+        activator = Mock()
+        wds = WDS(AT(), relay_factory=FailedRelay, activator=activator)
+        wds.bindings[1] = 2
+        with self.assertRaisesRegex(RuntimeError, 'relay failed'):
+            wds.request(1, 0x20, {0x14: b'ims'})
+        activator.release.assert_not_called()
+
+    def test_replacing_stopped_relay_releases_its_pdp(self):
+        context, = runtime_contexts('+CGCONTRDP: 2,6,"ims","fe80::1"')
+        address = ipaddress.IPv6Interface('2001:db8::1/64')
+        class Relay:
+            interface = 'wan2'
+            running = False
+            def close(self):
+                pass
+            def start(self, mux, **kwargs):
+                self.running = True
+                return context, address
+        activator = Mock()
+        wds = WDS(AT(), relay_factory=Relay, activator=activator)
+        wds.bindings.update({1: 2, 2: 2})
+        wds.sessions[1] = (1, Relay(), context, address)
+        wds.request(2, 0x20, {0x14: b'ims', 0x19: b'\x06'})
+        activator.release.assert_called_once_with(2, 'wan2', address.ip)
+
     def test_shared_pdp_is_released_after_last_client(self):
         class Relay:
             interface = 'wan2'

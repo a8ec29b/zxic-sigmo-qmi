@@ -55,6 +55,7 @@ class IMSRelay:
         self.error = None
         self.statistics = (0, 0, 0, 0)
         self.stop_event = threading.Event()
+        self.start_cleanup_complete = False
 
     def start(self, mux, cid=None, family=6, apn='ims'):
         contexts = active_runtime_contexts(self.at, apn)
@@ -145,6 +146,7 @@ class IMSRelay:
                     remote.terminate()
                     remote.wait(timeout=5)
             self.resources.release(self.cid, self.local.ip, self.port)
+            self.start_cleanup_complete = True
             raise
         self.mux = mux
         self.running = True
