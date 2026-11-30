@@ -163,6 +163,37 @@ class WDSTest(unittest.TestCase):
         self.assertEqual(set(wds.sessions), {2})
         self.assertEqual(wds.bindings[1], 2)
 
+    def test_distinct_ims_profiles_can_run_and_stop_independently(self):
+        class TwoIMS(AT):
+            def at(self, command):
+                if command == 'AT+CGDCONT?':
+                    return ('+CGDCONT: 2,"IPV6","ims"\r\n'
+                            '+CGDCONT: 3,"IPV6","ims"\r\nOK')
+                return super().at(command)
+        class Relay:
+            running = False
+            def start(self, mux, cid=None):
+                self.mux = mux
+                self.running = True
+                return runtime_contexts(f'+CGCONTRDP: {cid},6,"ims","fe80::{cid}"')[0], \
+                    ipaddress.IPv6Interface(f'2001:db8::{cid}/64')
+            def close(self):
+                self.running = False
+        relays = [Relay(), Relay()]
+        wds = WDS(TwoIMS(), relay_factory=iter(relays).__next__)
+        wds.bindings.update({1: 2, 2: 3})
+        first = dict(wds.request(1, 0x20, {0x31: b'\x02'}))[1]
+        second = dict(wds.request(2, 0x20, {0x31: b'\x03'}))[1]
+        self.assertNotEqual(first, second)
+        with self.assertRaises(Unsupported):
+            wds.request(1, 0x4D, {1: b'\x06'})
+        wds.request(1, 0x21, {1: first})
+        self.assertFalse(relays[0].running)
+        self.assertTrue(relays[1].running)
+        self.assertEqual(dict(wds.request(2, 0x22, {}))[1], b'\x02')
+        wds.request(2, 0x21, {1: second})
+        self.assertFalse(relays[1].running)
+
     def test_ims_session_requires_live_relay_and_releases_it(self):
         class ActiveAT(AT):
             def at(self, command):

@@ -12,8 +12,35 @@ from .qmap_router import QmapRouterPool
 from .pdp import active_runtime_contexts, ipv6_interface
 
 
+class RelayResources:
+    def __init__(self, base_port):
+        self.base_port = int(base_port)
+        self.lock = threading.Lock()
+        self.ports = set()
+        self.contexts = set()
+        self.addresses = set()
+
+    def reserve(self, cid, address):
+        with self.lock:
+            if cid in self.contexts or address in self.addresses:
+                raise RuntimeError('IMS PDP or address already used by a relay')
+            port = next((p for p in range(self.base_port, 65536) if p not in self.ports), None)
+            if port is None:
+                raise RuntimeError('no relay UDP port available')
+            self.ports.add(port)
+            self.contexts.add(cid)
+            self.addresses.add(address)
+            return port
+
+    def release(self, cid, address, port):
+        with self.lock:
+            self.ports.remove(port)
+            self.contexts.remove(cid)
+            self.addresses.remove(address)
+
+
 class IMSRelay:
-    def __init__(self, at, serial, host, peer, port, data='/dev/zxic-ip-bridge', router_pool=None):
+    def __init__(self, at, serial, host, peer, port, data='/dev/zxic-ip-bridge', router_pool=None, resources=None):
         self.at = at
         self.adb = ['adb', '-s', serial]
         self.serial = serial
@@ -21,6 +48,7 @@ class IMSRelay:
         self.peer = str(ipaddress.IPv4Address(peer))
         self.port = int(port)
         self.router_pool = router_pool or QmapRouterPool(data)
+        self.resources = resources or RelayResources(port)
         self.running = False
         self.error = None
         self.statistics = (0, 0, 0, 0)
@@ -43,35 +71,41 @@ class IMSRelay:
         definition, context, interface, self.local = matches[0]
         self.context = context
         self.cid = definition.cid
-        deploy = Path(__file__).resolve().parent.parent / 'scripts/deploy-ims-relay.sh'
-        subprocess.run([str(deploy), self.serial], check=True, timeout=30,
-                       stdout=subprocess.DEVNULL)
-        args = ['/tmp/zxic-ipv6-relay-run.sh', '/tmp/zxic-ipv6-relay-arm', interface,
-                self.peer, str(self.port), self.host, self.local.ip.packed.hex()]
-        self.remote = subprocess.Popen(self.adb + ['shell', shlex.join(args)],
-                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        self.udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.port = self.resources.reserve(self.cid, self.local.ip)
+        suffix = f'-{self.port}'
+        remote = udp = None
         connected = False
         try:
-            self.udp.bind((self.host, 0))
-            self.udp.connect((self.peer, self.port))
-            handshake(self.udp, self.local.ip, timeout=8)
+            deploy = Path(__file__).resolve().parent.parent / 'scripts/deploy-ims-relay.sh'
+            subprocess.run([str(deploy), self.serial, suffix], check=True, timeout=30,
+                           stdout=subprocess.DEVNULL)
+            args = [f'/tmp/zxic-ipv6-relay-run{suffix}.sh', f'/tmp/zxic-ipv6-relay-arm{suffix}',
+                    interface, self.peer, str(self.port), self.host, self.local.ip.packed.hex()]
+            remote = self.remote = subprocess.Popen(self.adb + ['shell', shlex.join(args)],
+                                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            udp = self.udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            udp.bind((self.host, 0))
+            udp.connect((self.peer, self.port))
+            handshake(udp, self.local.ip, timeout=8)
             connected = True
-            self.heartbeat = Heartbeat(self.udp, self.local.ip)
-            self.router_pool.add(mux, self.local.ip, self.udp, self.heartbeat.ack,
+            self.heartbeat = Heartbeat(udp, self.local.ip)
+            self.router_pool.add(mux, self.local.ip, udp, self.heartbeat.ack,
                                  self._count, self._router_error)
         except BaseException:
-            if connected:
+            if udp is not None:
+                if connected:
+                    try:
+                        udp.send(b'ZXIC0' + self.local.ip.packed)
+                    except OSError:
+                        pass
+                udp.close()
+            if remote is not None:
                 try:
-                    self.udp.send(b'ZXIC0' + self.local.ip.packed)
-                except OSError:
-                    pass
-            self.udp.close()
-            try:
-                self.remote.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                self.remote.terminate()
-                self.remote.wait(timeout=5)
+                    remote.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    remote.terminate()
+                    remote.wait(timeout=5)
+            self.resources.release(self.cid, self.local.ip, self.port)
             raise
         self.mux = mux
         self.running = True
@@ -110,6 +144,7 @@ class IMSRelay:
             except subprocess.TimeoutExpired:
                 self.remote.terminate()
                 self.remote.wait(timeout=5)
+            self.resources.release(self.cid, self.local.ip, self.port)
 
     def close(self):
         self.stop_event.set()

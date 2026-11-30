@@ -3,7 +3,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from zxic_qmi.ims_relay import IMSRelay
+from zxic_qmi.ims_relay import IMSRelay, RelayResources
 from zxic_qmi.pdp import runtime_contexts
 
 
@@ -15,6 +15,8 @@ class IMSRelayTests(unittest.TestCase):
         relay.remote = MagicMock()
         relay.udp = MagicMock()
         relay.mux = 2
+        relay.cid = 2
+        relay.port = relay.resources.reserve(relay.cid, relay.local.ip)
         relay._count(60, 0)
         relay._count(0, 80)
         relay.stop_event.set()
@@ -68,6 +70,52 @@ class IMSRelayTests(unittest.TestCase):
         self.assertEqual(relay.cid, 3)
         self.assertEqual(relay.context, context3)
         self.assertEqual(str(relay.local), '2001:db8::5678/64')
+
+    def test_resources_assign_ports_and_prevent_duplicate_pdp_or_address(self):
+        resources = RelayResources(46001)
+        one = ipaddress.ip_address('2001:db8::1')
+        two = ipaddress.ip_address('2001:db8::2')
+        self.assertEqual(resources.reserve(2, one), 46001)
+        self.assertEqual(resources.reserve(3, two), 46002)
+        with self.assertRaises(RuntimeError):
+            resources.reserve(2, two)
+        with self.assertRaises(RuntimeError):
+            resources.reserve(4, one)
+        resources.release(2, one, 46001)
+        self.assertEqual(resources.reserve(4, one), 46001)
+
+    def test_two_relays_use_separate_device_ports_and_release_resources(self):
+        context2, context3 = runtime_contexts(
+            '+CGCONTRDP: 2,5,"ims","fe80::1234"\r\n'
+            '+CGCONTRDP: 3,6,"ims","fe80::5678"\r\nOK')
+        contexts = [(SimpleNamespace(cid=2), context2), (SimpleNamespace(cid=3), context3)]
+        proc = ('20010db8000000000000000000001234 06 40 00 80 wan2\n'
+                '20010db8000000000000000000005678 07 40 00 80 wan3\n')
+        resources, pool = RelayResources(46001), MagicMock()
+        relays = [IMSRelay(MagicMock(), 'serial', '192.0.2.1', '192.0.2.2', 46001,
+                           router_pool=pool, resources=resources) for _ in range(2)]
+        with (patch('zxic_qmi.ims_relay.active_runtime_contexts', return_value=contexts),
+              patch('zxic_qmi.ims_relay.subprocess.run', return_value=SimpleNamespace(stdout=proc)) as run,
+              patch('zxic_qmi.ims_relay.subprocess.Popen') as popen,
+              patch('zxic_qmi.ims_relay.socket.socket'),
+              patch('zxic_qmi.ims_relay.handshake')):
+            popen.return_value.poll.return_value = None
+            relays[0].start(2, cid=2)
+            relays[1].start(3, cid=3)
+            try:
+                self.assertEqual([relay.port for relay in relays], [46001, 46002])
+                deployments = [call.args[0] for call in run.call_args_list if 'deploy-ims-relay.sh' in str(call.args[0][0])]
+                self.assertEqual([args[-1] for args in deployments], ['-46001', '-46002'])
+                commands = [call.args[0][-1] for call in popen.call_args_list]
+                self.assertIn('/tmp/zxic-ipv6-relay-arm-46001', commands[0])
+                self.assertIn('/tmp/zxic-ipv6-relay-arm-46002', commands[1])
+                relays[0].close()
+                self.assertTrue(relays[1].running)
+                self.assertEqual(resources.ports, {46002})
+            finally:
+                relays[0].close()
+                relays[1].close()
+        self.assertFalse(resources.ports)
 
     def test_data_open_failure_stops_handshaken_device_relay(self):
         address = ipaddress.IPv6Interface('2001:db8::1/64')

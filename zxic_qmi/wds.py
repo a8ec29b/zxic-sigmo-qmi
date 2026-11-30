@@ -118,7 +118,8 @@ class WDS:
                     del self.sessions[owner]
                     self.disconnected.discard(owner)
                     self.runtime_snapshots.pop(owner, None)
-            if self.relay_factory is None or client not in self.bindings or self.sessions:
+            if (self.relay_factory is None or client not in self.bindings or client in self.sessions or
+                    any(self.bindings.get(owner) == self.bindings[client] for owner in self.sessions)):
                 raise Unsupported()
             if set(tlvs) - {0x14, 0x19, 0x30, 0x31, 0x35}:
                 raise Unsupported()
@@ -214,6 +215,8 @@ class WDS:
             return qmi_runtime_tlvs(current[0], 6, address) + [
                 (0x26, peer.packed + b'\x80'), (0x29, struct.pack('<I', 1400)), (0x2B, b'\x06')]
         if message == 0xA2:
+            if client in self.sessions:
+                raise Unsupported()
             if self.wda is None or set(tlvs) - {0x10, 0x11}:
                 raise Unsupported()
             if 0x10 in tlvs:
@@ -230,6 +233,8 @@ class WDS:
             self.bindings[client] = mux[0]
             return []
         if message == 0x4D:
+            if client in self.sessions:
+                raise Unsupported()
             family = tlvs[1]
             if len(family) != 1:
                 raise Malformed()
