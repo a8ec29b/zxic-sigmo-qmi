@@ -53,8 +53,8 @@ class VendorAPNControl:
         return [(state['APN_configtmp' + str(index)],
                  state['ipv6_APN_configtmp' + str(index)]) for index in range(20)]
 
-    def create(self, name, apn, used_indices=()):
-        """Append a dual-stack APN with no authentication and return its slot."""
+    def create(self, name, apn, used_indices=(), authentication='none', username='', password=''):
+        """Append a dual-stack APN and return its slot."""
         self.login()
         before = self.state()
         records = self.records(before)
@@ -65,30 +65,41 @@ class VendorAPNControl:
             raise RuntimeError('vendor APN list has no appendable slot')
         if 128 + 2 * index in used_indices or 129 + 2 * index in used_indices:
             raise RuntimeError('vendor APN identifier conflicts with a PDP context')
-        if not name or not apn or '($)' in name or '($)' in apn:
+        if (not name or not apn or authentication not in ('none', 'pap', 'chap', 'pap_chap') or
+                any('($)' in value for value in (name, apn, username, password))):
             raise ValueError('invalid vendor APN name or APN')
         if any(entry.split('($)', 1)[0] == name for record in records for entry in record if entry):
             raise RuntimeError('vendor APN name already exists')
         values = {'goformId': 'APN_PROC_EX', 'apn_action': 'save', 'apn_mode': 'manual',
                   'profile_name': name, 'wan_dial': '*99#', 'pdp_type': 'IPv4v6',
-                  'pdp_select': 'auto', 'index': index, 'wan_apn': apn, 'ppp_auth_mode': 'none',
-                  'ppp_username': '', 'ppp_passtmp': '', 'dns_mode': 'auto',
+                  'pdp_select': 'auto', 'index': index, 'wan_apn': apn, 'ppp_auth_mode': authentication,
+                  'ppp_username': username, 'ppp_passtmp': password, 'dns_mode': 'auto',
                   'prefer_dns_manual': '', 'standby_dns_manual': '', 'ipv6_wan_apn': apn,
-                  'ipv6_ppp_auth_mode': 'none', 'ipv6_ppp_username': '', 'ipv6_ppp_passtmp': ''}
+                  'ipv6_ppp_auth_mode': authentication, 'ipv6_ppp_username': username,
+                  'ipv6_ppp_passtmp': password}
         response = self.request(values, post=True)
         if response.get('result') != 'success':
             raise RuntimeError('vendor APN creation failed')
         after = self.state()
         created = self.records(after)
-        expected = (name, apn, 'none', '', 'IPv4v6')
+        expected = (name, apn, authentication, username, password, 'IPv4v6')
         for entry in created[index]:
             fields = entry.split('($)')
-            if len(fields) < 8 or (fields[0], fields[1], fields[4].lower(), fields[5], fields[7]) != expected:
+            if len(fields) < 8 or (fields[0], fields[1], fields[4].lower(), fields[5], fields[6], fields[7]) != expected:
                 raise RuntimeError('vendor APN creation could not be verified')
         if (created[:index] != records[:index] or created[index + 1:] != records[index + 1:] or
                 (after['apn_mode'], after['apn_index']) != (before['apn_mode'], before['apn_index'])):
             raise RuntimeError('vendor APN list changed during creation')
         return index
+
+    def credentials(self, profile):
+        self.login()
+        record = self.records(self.state())[profile.index][0 if profile.family == 4 else 1]
+        fields = record.split('($)')
+        expected = (profile.name, profile.apn, profile.authentication, profile.username, profile.pdp_type)
+        if len(fields) < 8 or (fields[0], fields[1], fields[4].lower(), fields[5], fields[7]) != expected:
+            raise RuntimeError('vendor APN credentials do not match the profile')
+        return fields[6]
 
     def delete_last(self, index, name):
         """Delete the named last entry without renumbering other APN entries."""

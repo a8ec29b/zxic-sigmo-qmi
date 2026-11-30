@@ -304,14 +304,20 @@ class WDS:
                 if tag in tlvs and len(tlvs[tag]) != size:
                     raise Malformed()
             if (tlvs[1] != b'\0' or tlvs.get(0x11) != b'\x03' or
-                    tlvs.get(0x1d, b'\0') != b'\0' or tlvs.get(0x2f, b'\0') != b'\0' or
-                    int.from_bytes(tlvs.get(0xdd, b'\0' * 8), 'little') != 0 or
-                    tlvs.get(0x1b, b'') or tlvs.get(0x1c, b'')):
+                    tlvs.get(0x1d, b'\0')[0] not in (0, 1, 2, 3) or
+                    tlvs.get(0x2f, b'\0') != b'\0' or
+                    int.from_bytes(tlvs.get(0xdd, b'\0' * 8), 'little') != 0):
                 raise Unsupported()
             name = tlvs[0x10].decode('utf-8')
             apn = tlvs[0x14].decode('ascii')
+            authentication = ('none', 'pap', 'chap', 'pap_chap')[tlvs.get(0x1d, b'\0')[0]]
+            username = tlvs.get(0x1b, b'').decode('utf-8')
+            password = tlvs.get(0x1c, b'').decode('utf-8')
+            if authentication == 'none' and (username or password):
+                raise Unsupported()
             definitions, _ = self.profiles()
-            index = self.vendor_control.create(name, apn, {item.cid for item in definitions})
+            index = self.vendor_control.create(name, apn, {item.cid for item in definitions},
+                                               authentication, username, password)
             return [(1, bytes((0, 128 + 2 * index)))]
         if message == 0x29 and self.vendor_control is not None:
             profile = tlvs[1]
@@ -321,8 +327,7 @@ class WDS:
                 raise Unsupported()
             _, vendor = self.profiles()
             item = vendor.get(profile[1])
-            if (item is None or item.family != 4 or vendor_families(item, vendor) != {4, 6} or
-                    item.authentication != 'none' or item.username):
+            if item is None or item.family != 4 or vendor_families(item, vendor) != {4, 6}:
                 raise Unsupported()
             self.vendor_control.delete_last(item.index, item.name)
             return []
@@ -366,6 +371,10 @@ class WDS:
                     values.append((0x1d, bytes([auth])))
                 if item.username:
                     values.append((0x1b, item.username.encode('utf-8')))
+                if self.vendor_control is not None and (item.authentication != 'none' or item.username):
+                    password = self.vendor_control.credentials(item)
+                    if password:
+                        values.append((0x1c, password.encode('utf-8')))
             else:
                 raise Malformed()
             if pdp_type is not None:

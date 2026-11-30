@@ -2,6 +2,7 @@ import unittest
 from unittest.mock import Mock
 
 from zxic_qmi.vendor_apn_control import VendorAPNControl
+from zxic_qmi.vendor_apn import parse_vendor_apns
 
 
 def state(records, current='0'):
@@ -13,8 +14,8 @@ def state(records, current='0'):
     return values
 
 
-def entry(name, apn):
-    return f'{name}($){apn}($)($)*99#($)none($)($)($)IPv4v6'
+def entry(name, apn, auth='none', username='', password=''):
+    return f'{name}($){apn}($)($)*99#($){auth}($){username}($){password}($)IPv4v6'
 
 
 class VendorAPNControlTest(unittest.TestCase):
@@ -65,6 +66,31 @@ class VendorAPNControlTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'conflicts'):
             control.create('b', 'b.example', {130})
         control.request.assert_not_called()
+
+    def test_authentication_is_written_and_checked_in_both_families(self):
+        control = VendorAPNControl('serial', '192.0.2.1')
+        control.login = Mock()
+        old = entry('old', 'old.example')
+        added = entry('new', 'new.example', 'pap', 'alice', 'secret')
+        control.state = Mock(side_effect=[state({0: (old, '')}),
+                                          state({0: (old, ''), 1: (added, added)})])
+        control.request = Mock(return_value={'result': 'success'})
+        self.assertEqual(control.create('new', 'new.example', (), 'pap', 'alice', 'secret'), 1)
+        params = control.request.call_args.args[0]
+        self.assertEqual((params['ppp_auth_mode'], params['ipv6_ppp_auth_mode'],
+                          params['ppp_username'], params['ipv6_ppp_passtmp']),
+                         ('pap', 'pap', 'alice', 'secret'))
+
+    def test_credentials_are_bound_to_the_requested_profile(self):
+        control = VendorAPNControl('serial', '192.0.2.1')
+        control.login = Mock()
+        item, = parse_vendor_apns({'APN_config1': entry('new', 'new.example', 'pap', 'alice', 'encrypted')})
+        current = entry('new', 'new.example', 'pap', 'alice', 'secret')
+        control.state = Mock(return_value=state({1: (current, current)}))
+        self.assertEqual(control.credentials(item), 'secret')
+        control.state.return_value = state({1: (entry('different', 'new.example', 'pap', 'alice', 'secret'), current)})
+        with self.assertRaisesRegex(RuntimeError, 'do not match'):
+            control.credentials(item)
 
 
 if __name__ == '__main__':
