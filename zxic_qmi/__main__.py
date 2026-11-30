@@ -20,6 +20,7 @@ from .wds import WDS
 from .wda import WDA
 from .ussd import VoiceUSSD
 from .ims_relay import IMSRelay
+from .qmap_router import QmapRouterPool
 
 
 def main():
@@ -58,7 +59,9 @@ def main():
         if args.experimental_ims_relay:
             config = json.loads(args.experimental_ims_relay.read_text())
             serial = (at.path / 'serial').read_text().strip()
-            relay_factory = lambda: IMSRelay(at, serial, config['host'], config['peer'], config['port'])
+            router_pool = QmapRouterPool()
+            relay_factory = lambda: IMSRelay(at, serial, config['host'], config['peer'], config['port'],
+                                             router_pool=router_pool)
         wds = WDS(at, wda, relay_factory)
         control = Control(cat, wms, voice, wds, wda, uim, nas)
         scan = NetworkScan(args.device)

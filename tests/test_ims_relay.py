@@ -9,24 +9,19 @@ from zxic_qmi.pdp import runtime_contexts
 
 class IMSRelayTests(unittest.TestCase):
     def test_pump_counts_forwarded_packets_per_session(self):
-        relay = IMSRelay(MagicMock(), 'serial', '192.0.2.1', '192.0.2.2', 1234)
+        pool = MagicMock()
+        relay = IMSRelay(MagicMock(), 'serial', '192.0.2.1', '192.0.2.2', 1234, router_pool=pool)
         relay.local = ipaddress.IPv6Interface('2001:db8::1/64')
         relay.remote = MagicMock()
-        relay.remote.poll.return_value = None
         relay.udp = MagicMock()
-        relay.fd, relay.mux = 10, 2
-        traffic = iter(((60, 0), (0, 80), (0, 0)))
-
-        def forward(*_args):
-            result = next(traffic)
-            if result == (0, 0):
-                relay.stop_event.set()
-            return result
-
-        with patch('zxic_qmi.ims_relay.forward_once', side_effect=forward), \
-                patch('zxic_qmi.ims_relay.os.close'):
-            relay._pump()
+        relay.mux = 2
+        relay._count(60, 0)
+        relay._count(0, 80)
+        relay.stop_event.set()
+        relay._pump()
         self.assertEqual(relay.statistics, (1, 1, 60, 80))
+        pool.remove.assert_called_once_with(2, 6)
+        relay.udp.close.assert_called_once()
 
     def test_dual_stack_pdp_selects_ipv6_runtime(self):
         ipv4, ipv6 = runtime_contexts(
@@ -41,7 +36,7 @@ class IMSRelayTests(unittest.TestCase):
               patch('zxic_qmi.ims_relay.subprocess.Popen'),
               patch('zxic_qmi.ims_relay.socket.socket'),
               patch('zxic_qmi.ims_relay.handshake'),
-              patch('zxic_qmi.ims_relay.os.open', side_effect=OSError('stop before forwarding'))):
+              patch('zxic_qmi.qmap_router.os.open', side_effect=OSError('stop before forwarding'))):
             with self.assertRaisesRegex(OSError, 'stop before forwarding'):
                 relay.start(1)
         self.assertEqual(relay.context, ipv6)
@@ -67,7 +62,7 @@ class IMSRelayTests(unittest.TestCase):
               patch('zxic_qmi.ims_relay.subprocess.Popen'),
               patch('zxic_qmi.ims_relay.socket.socket'),
               patch('zxic_qmi.ims_relay.handshake'),
-              patch('zxic_qmi.ims_relay.os.open', side_effect=OSError('stop before forwarding'))):
+              patch('zxic_qmi.qmap_router.os.open', side_effect=OSError('stop before forwarding'))):
             with self.assertRaisesRegex(OSError, 'stop before forwarding'):
                 relay.start(1, cid=3)
         self.assertEqual(relay.cid, 3)
@@ -85,7 +80,7 @@ class IMSRelayTests(unittest.TestCase):
               patch('zxic_qmi.ims_relay.subprocess.Popen', return_value=remote),
               patch('zxic_qmi.ims_relay.socket.socket', return_value=udp),
               patch('zxic_qmi.ims_relay.handshake'),
-              patch('zxic_qmi.ims_relay.os.open', side_effect=OSError('data unavailable'))):
+              patch('zxic_qmi.qmap_router.os.open', side_effect=OSError('data unavailable'))):
             with self.assertRaisesRegex(OSError, 'data unavailable'):
                 relay.start(1)
         udp.send.assert_called_once_with(b'ZXIC0' + address.ip.packed)
