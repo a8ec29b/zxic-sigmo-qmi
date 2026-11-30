@@ -41,7 +41,7 @@ class RelayResources:
 
 
 class IMSRelay:
-    def __init__(self, at, serial, host, peer, port, data='/dev/zxic-ip-bridge', router_pool=None, resources=None):
+    def __init__(self, at, serial, host, peer, port, data='/dev/zxic-ip-bridge', router_pool=None, resources=None, activator=None):
         self.at = at
         self.adb = ['adb', '-s', serial]
         self.serial = serial
@@ -50,6 +50,7 @@ class IMSRelay:
         self.port = int(port)
         self.router_pool = router_pool or QmapRouterPool(data)
         self.resources = resources or RelayResources(port)
+        self.activator = activator
         self.running = False
         self.error = None
         self.statistics = (0, 0, 0, 0)
@@ -59,6 +60,9 @@ class IMSRelay:
         contexts = active_runtime_contexts(self.at, apn)
         if cid is not None:
             contexts = [(definition, context) for definition, context in contexts if definition.cid == cid]
+        if (self.activator is not None and apn.casefold() == 'ims' and
+                not any(context.local is not None for _, context in contexts)):
+            contexts = self.activator.acquire(cid)
         if len({definition.cid for definition, _ in contexts}) != 1:
             raise RuntimeError('expected one active IMS PDP')
         if family not in (None, 4, 6):
