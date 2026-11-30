@@ -63,9 +63,10 @@ class WDS:
         return qmi_id, item
 
     def end_session(self, client):
-        session = self.sessions.pop(client, None)
+        session = self.sessions.get(client)
         if session:
             session[1].close()
+            del self.sessions[client]
             if self.activator is not None:
                 self.release_pdp(session[2].cid, session[1].interface, session[3].ip)
 
@@ -80,7 +81,10 @@ class WDS:
             logging.warning('cannot release WDS session: %s', error)
         self.bindings.pop(client, None)
         self.families.pop(client, None)
-        self.disconnected.discard(client)
+        if client in self.sessions:
+            self.disconnected.add(client)
+        else:
+            self.disconnected.discard(client)
         self.suppressed.discard(client)
         self.extended.discard(client)
         self.runtime_snapshots.pop(client, None)
@@ -138,7 +142,7 @@ class WDS:
 
     def live_session(self, client):
         session = self.sessions.get(client)
-        if session is None or not session[1].running:
+        if session is None or client in self.disconnected or not session[1].running:
             raise RuntimeError('IMS data session is not running')
         return session
 
@@ -273,7 +277,7 @@ class WDS:
             return []
         if message == 0x22:
             session = self.sessions.get(client)
-            connected = bool(session and session[1].running)
+            connected = bool(session and client not in self.disconnected and session[1].running)
             values = [(1, b'\x02' if connected else b'\x01')]
             if set(tlvs) - {0x10}:
                 raise Unsupported()

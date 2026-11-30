@@ -30,6 +30,42 @@ class AT:
 
 
 class WDSTest(unittest.TestCase):
+    def test_failed_relay_close_retains_session_until_cleanup_succeeds(self):
+        context, = runtime_contexts('+CGCONTRDP: 2,6,"ims","fe80::1"')
+        address = ipaddress.IPv6Interface('2001:db8::1/64')
+        relay = Mock(interface='wan2')
+        relay.close.side_effect = [RuntimeError('relay did not stop'), None]
+        activator = Mock()
+        wds = WDS(AT(), activator=activator)
+        wds.sessions[1] = (10, relay, context, address)
+        with self.assertRaisesRegex(RuntimeError, 'relay did not stop'):
+            wds.request(1, 0x21, {1: struct.pack('<I', 10)})
+        self.assertIn(1, wds.sessions)
+        activator.release.assert_not_called()
+        wds.request(1, 0x21, {1: struct.pack('<I', 10)})
+        self.assertNotIn(1, wds.sessions)
+        activator.release.assert_called_once_with(2, 'wan2', address.ip)
+
+    def test_client_release_does_not_forget_relay_that_failed_to_close(self):
+        context, = runtime_contexts('+CGCONTRDP: 2,6,"ims","fe80::1"')
+        address = ipaddress.IPv6Interface('2001:db8::1/64')
+        relay = Mock(interface='wan2', running=True)
+        relay.close.side_effect = [RuntimeError('relay did not stop'), None]
+        activator = Mock()
+        wds = WDS(AT(), activator=activator)
+        wds.sessions[1] = (10, relay, context, address)
+        wds.release(1)
+        self.assertIn(1, wds.sessions)
+        self.assertIn(1, wds.disconnected)
+        self.assertEqual(dict(wds.request(1, 0x22, {}))[1], b'\x01')
+        with self.assertRaises(RuntimeError):
+            wds.live_session(1)
+        activator.release.assert_not_called()
+        wds.release(1)
+        self.assertNotIn(1, wds.sessions)
+        self.assertNotIn(1, wds.disconnected)
+        activator.release.assert_called_once_with(2, 'wan2', address.ip)
+
     def test_failed_relay_releases_created_pdp_only_without_another_session(self):
         context, = runtime_contexts('+CGCONTRDP: 2,6,"ims","fe80::1"')
         address = ipaddress.IPv6Interface('2001:db8::1/64')
