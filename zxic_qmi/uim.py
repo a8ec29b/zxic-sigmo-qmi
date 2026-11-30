@@ -296,13 +296,17 @@ class UIM:
         indexes = b'\xff\xff' * 4
         if state is None:
             return [(0x10, indexes + b'\x01\x00\x00\x00\x00\x00\x00')]
-        apps = self.usim_applications()
-        pin = self.pin_status(state) if len(apps) == 1 else b'\x00' * 7
-        if len(apps) == 1:
-            indexes = b'\x00\x00' + indexes[2:]
+        prefixes = ((bytes.fromhex('A0000000871002'), 2), (bytes.fromhex('A0000000871004'), 5))
+        apps = [(aid, kind) for aid in self.directory_applications()
+                for prefix, kind in prefixes if aid.startswith(prefix)]
+        usim_indexes = [index for index, (_, kind) in enumerate(apps) if kind == 2]
+        pin = self.pin_status(state) if len(usim_indexes) == 1 else b'\x00' * 7
+        if len(usim_indexes) == 1:
+            indexes = bytes((usim_indexes[0], 0)) + indexes[2:]
         card = b'\x01\x00\x00\x00\x00' + bytes([len(apps)])
-        for aid in apps:
-            card += bytes([2, state, 0, 0, 0, 0, len(aid)]) + aid + pin
+        for aid, kind in apps:
+            app_state = state if kind == 2 else 0
+            card += bytes([kind, app_state, 0, 0, 0, 0, len(aid)]) + aid + (pin if kind == 2 else b'\x00' * 7)
         return [(0x10, indexes + b'\x01' + card)]
 
     def pin_status(self, state):

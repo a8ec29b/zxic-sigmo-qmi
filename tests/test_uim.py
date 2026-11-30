@@ -523,6 +523,28 @@ class UIMTest(unittest.TestCase):
         slot = decode_response(translate(request(0x47, []), uim))[2][0x10]
         self.assertEqual(slot, b'\x01' + struct.pack('<IIBB', 1, 1, 1, 0))
 
+    def test_card_status_includes_isim_and_points_to_usim(self):
+        isim = bytes.fromhex('A000000087100401')
+        usim = bytes.fromhex('A000000087100201')
+        class Card(UIM):
+            def pin_state(self):
+                return 7
+            def directory_applications(self):
+                return [isim, usim]
+            def pin_status(self, state):
+                return bytes((0, 3, 3, 10, 0, 0, 0))
+        uim = Card(FakeAT())
+        try:
+            card = dict(uim.card_status())[0x10]
+            self.assertEqual(card[:9], b'\x01\x00' + b'\xff\xff' * 3 + b'\x01')
+            self.assertEqual(card[9:15], b'\x01\x00\x00\x00\x00\x02')
+            self.assertEqual(card[15:30], b'\x05\x00\x00\x00\x00\x00\x08' + isim)
+            self.assertEqual(card[30:37], b'\x00' * 7)
+            self.assertEqual(card[37:52], b'\x02\x07\x00\x00\x00\x00\x08' + usim)
+            self.assertEqual(card[52:], bytes((0, 3, 3, 10, 0, 0, 0)))
+        finally:
+            uim.shutdown()
+
     def test_card_pin_status_uses_vendor_retry_counts_and_protection(self):
         class PINAT:
             def __init__(self, enabled):
