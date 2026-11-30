@@ -17,6 +17,14 @@ def _registration(response, prefix):
     return next(csv.reader([match.group(1)], skipinitialspace=True))
 
 
+def _roaming_preference(at):
+    response = at.at('AT^SYSCONFIG?')
+    match = re.search(r'(?m)^\s*\^SYSCONFIG:\s*\d+\s*,\s*\d+\s*,\s*([01])\s*,\s*\d+\s*$', response)
+    if not match:
+        raise Unsupported()
+    return 0xff if match.group(1) == '1' else 0x01
+
+
 class NAS:
     def __init__(self, at):
         self.at = at
@@ -165,6 +173,10 @@ class NAS:
                     values.append((0x1B, struct.pack('<HHB', int(code[:3]), int(code[3:]), len(code) == 6)))
             try:
                 values.extend(qmi_preference(self.at))
+            except (ATCommandError, Unsupported):
+                pass
+            try:
+                values.append((0x14, struct.pack('<H', _roaming_preference(self.at))))
             except (ATCommandError, Unsupported):
                 pass
             return values

@@ -270,6 +270,14 @@ class NASTest(unittest.TestCase):
             with self.assertRaises(Unsupported):
                 NAS(at).request(0x34, {})
 
+    def test_roaming_preference_follows_vendor_sysconfig(self):
+        at = FakeAT('', '')
+        for raw, expected in [('2,12,0,2', 1), ('2,12,1,2', 0xff)]:
+            at.responses['AT^SYSCONFIG?'] = f'^SYSCONFIG: {raw}\r\nOK'
+            self.assertEqual(dict(NAS(at).request(0x34, {}))[0x14], struct.pack('<H', expected))
+        at.responses['AT^SYSCONFIG?'] = '^SYSCONFIG: 2,12,2,2\r\nOK'
+        self.assertNotIn(0x14, dict(NAS(at).request(0x34, {})))
+
 
 if __name__ == '__main__':
     unittest.main()
