@@ -1,7 +1,7 @@
 import unittest
 import ipaddress
 
-from zxic_qmi.pdp import active_runtime_contexts, ipv6_interface, qmi_runtime_tlvs, runtime_contexts
+from zxic_qmi.pdp import active_runtime_contexts, ipv4_interface, ipv6_interface, qmi_runtime_tlvs, runtime_contexts
 
 
 class PDPTest(unittest.TestCase):
@@ -22,6 +22,25 @@ class PDPTest(unittest.TestCase):
         self.assertEqual((definition.cid, definition.pdp_type, definition.apn), (2, 'IPV4V6', 'ims'))
         self.assertEqual(context.cid, 2)
         self.assertEqual([str(address) for address in context.pcscf], ['2001:db8::1', '2001:db8::2'])
+
+    def test_ipv4_requires_unique_address_on_non_default_interface(self):
+        context, = runtime_contexts('+CGCONTRDP: 2,6,"ims","10.23.1.2"')
+        addresses = ('1: lo    inet 127.0.0.1/8 scope host lo\n'
+                     '13: br0    inet 192.168.0.1/24 scope global br0\n'
+                     '16: wan2    inet 10.23.1.2/30 scope global wan2\n')
+        routes = ('Iface Destination Gateway Flags RefCnt Use Metric Mask\n'
+                  'br0 0000A8C0 00000000 0001 0 0 0 00FFFFFF\n')
+        name, address = ipv4_interface(context, addresses, routes)
+        self.assertEqual(name, 'wan2')
+        self.assertEqual(str(address), '10.23.1.2/30')
+        self.assertIsNone(ipv4_interface(context, addresses,
+            routes + 'wan2 00000000 0101170A 0003 0 0 0 00000000\n'))
+        self.assertIsNone(ipv4_interface(context, addresses +
+            '17: wan3    inet 10.23.1.2/30 scope global wan3\n', routes))
+        self.assertIsNone(ipv4_interface(context, addresses +
+            '17: wan3    inet 10.23.1.2/30 scope global wan3\n',
+            routes + 'wan3 00000000 0101170A 0003 0 0 0 00000000\n'))
+        self.assertIsNone(ipv4_interface(context, addresses.replace('10.23.1.2', '10.23.1.3'), routes))
 
     def test_finds_only_matching_stable_ipv6_interface_for_ims(self):
         context, = runtime_contexts('+CGCONTRDP: 2,6,"ims",'

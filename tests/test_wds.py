@@ -194,6 +194,46 @@ class WDSTest(unittest.TestCase):
         wds.request(2, 0x21, {1: second})
         self.assertFalse(relays[1].running)
 
+    def test_dual_stack_same_mux_has_separate_family_settings(self):
+        class DualAT(AT):
+            def at(self, command):
+                if command == 'AT+CGACT?':
+                    return '+CGACT: 2,1\r\nOK'
+                if command == 'AT+CGCONTRDP=2':
+                    return ('+CGCONTRDP: 2,6,"ims","10.23.1.2","10.23.1.1","1.1.1.1"\r\n'
+                            '+CGCONTRDP: 2,6,"ims","fe80::1",,"2001:db8::53"\r\nOK')
+                return super().at(command)
+        class Relay:
+            running = False
+            def start(self, mux, cid=None, family=6):
+                self.running = True
+                if family == 4:
+                    context, = runtime_contexts('+CGCONTRDP: 2,6,"ims","10.23.1.2"')
+                    return context, ipaddress.IPv4Interface('10.23.1.2/30')
+                context, = runtime_contexts('+CGCONTRDP: 2,6,"ims","fe80::1"')
+                return context, ipaddress.IPv6Interface('2001:db8::1/64')
+            def close(self):
+                self.running = False
+        relays = [Relay(), Relay()]
+        wds = WDS(DualAT(), relay_factory=iter(relays).__next__)
+        wds.bindings.update({1: 2, 2: 2})
+        wds.families.update({1: 4, 2: 6})
+        first = dict(wds.request(1, 0x20, {0x31: b'\x02', 0x19: b'\x04'}))[1]
+        second = dict(wds.request(2, 0x20, {0x31: b'\x02', 0x19: b'\x06'}))[1]
+        runtime = dict(wds.request(1, 0x2D, {}))
+        self.assertEqual(runtime[0x1e], bytes([2, 1, 23, 10]))
+        self.assertEqual(runtime[0x21], bytes([252, 255, 255, 255]))
+        self.assertEqual(runtime[0x2b], b'\x04')
+        mask = (1 << 4) | (1 << 8) | (1 << 9) | (1 << 15)
+        status = dict(wds.request(1, 0x22, {0x10: struct.pack('<I', mask)}))
+        self.assertEqual(status[0x11], runtime[0x1e])
+        self.assertEqual(status[0x13], runtime[0x20])
+        self.assertEqual(status[0x14], runtime[0x21])
+        self.assertEqual(status[0x16], runtime[0x15])
+        wds.request(1, 0x21, {1: first})
+        self.assertEqual(dict(wds.request(2, 0x22, {}))[1], b'\x02')
+        wds.request(2, 0x21, {1: second})
+
     def test_ims_session_requires_live_relay_and_releases_it(self):
         class ActiveAT(AT):
             def at(self, command):

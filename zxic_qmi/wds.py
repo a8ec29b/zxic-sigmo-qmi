@@ -63,8 +63,8 @@ class WDS:
                         previous = self.runtime_snapshots.get(client)
                         self.runtime_snapshots[client] = current
                         if previous is not None:
-                            fields = ((3, (0x14,)), (4, (0x27, 0x28)), (8, (0x25,)),
-                                      (9, (0x26,)), (11, (0x2E,)), (13, (0x29,)), (15, (0x2B,)))
+                            fields = ((3, (0x14,)), (4, (0x15, 0x16, 0x27, 0x28)), (8, (0x1E, 0x25)),
+                                      (9, (0x20, 0x21, 0x26)), (11, (0x23, 0x2E)), (13, (0x29,)), (15, (0x2B,)))
                             mask = sum(1 << bit for bit, tags in fields
                                        if any(previous.get(tag) != current.get(tag) for tag in tags))
                             if mask:
@@ -119,11 +119,13 @@ class WDS:
                     self.disconnected.discard(owner)
                     self.runtime_snapshots.pop(owner, None)
             if (self.relay_factory is None or client not in self.bindings or client in self.sessions or
-                    any(self.bindings.get(owner) == self.bindings[client] for owner in self.sessions)):
+                    any(self.bindings.get(owner) == self.bindings[client] and
+                        self.families.get(owner, 6) == self.families.get(client, 6) for owner in self.sessions)):
                 raise Unsupported()
             if set(tlvs) - {0x14, 0x19, 0x30, 0x31, 0x35}:
                 raise Unsupported()
-            if tlvs.get(0x19, b'\x06') != b'\x06' or self.families.get(client, 6) != 6:
+            family = self.families.get(client, 6)
+            if tlvs.get(0x19, bytes([family])) != bytes([family]):
                 raise Unsupported()
             if tlvs.get(0x30, b'\x01') != b'\x01' or tlvs.get(0x35, b'\x01') != b'\x01':
                 raise Unsupported()
@@ -141,8 +143,12 @@ class WDS:
                 raise Unsupported()
             relay = self.relay_factory()
             try:
-                context, address = (relay.start(self.bindings[client], cid=profile[0]) if profile is not None
-                                    else relay.start(self.bindings[client]))
+                options = {}
+                if profile is not None:
+                    options['cid'] = profile[0]
+                if family == 4:
+                    options['family'] = 4
+                context, address = relay.start(self.bindings[client], **options)
             except (OSError, subprocess.SubprocessError, TimeoutError) as error:
                 raise RuntimeError('cannot start IMS relay') from error
             if profile is not None and profile[0] != context.cid:
@@ -176,8 +182,9 @@ class WDS:
             mask = int.from_bytes(mask, 'little')
             if connected and mask:
                 runtime = dict(self.request(client, 0x2D, {}))
-                fields = ((15, 0x2B, 0x10), (8, 0x25, 0x12),
-                          (9, 0x26, 0x15), (4, 0x27, 0x18),
+                fields = ((15, 0x2B, 0x10), (8, 0x1E, 0x11), (8, 0x25, 0x12),
+                          (9, 0x20, 0x13), (9, 0x21, 0x14), (9, 0x26, 0x15),
+                          (4, 0x15, 0x16), (4, 0x16, 0x17), (4, 0x27, 0x18),
                           (4, 0x28, 0x19), (13, 0x29, 0x1A))
                 values.extend((target, runtime[source]) for bit, source, target in fields
                               if mask & (1 << bit) and source in runtime)
@@ -203,17 +210,20 @@ class WDS:
             if activity is not True:
                 raise RuntimeError('IMS PDP is inactive' if activity is False else 'IMS PDP activity is unknown')
             candidates = runtime_contexts(self.at.at(f'AT+CGCONTRDP={context.cid}'))
+            family = address.version
             current = [item for item in candidates
                        if item.cid == context.cid and item.bearer_id == context.bearer_id
                        and item.apn.casefold() == context.apn.casefold()
-                       and isinstance(item.local, ipaddress.IPv6Address)
+                       and item.local is not None and item.local.version == family
                        and (item.local == address.ip or
-                            (item.local.is_link_local and item.local.packed[8:] == address.ip.packed[8:]))]
+                            (family == 6 and item.local.is_link_local and
+                             item.local.packed[8:] == address.ip.packed[8:]))]
             if len(current) != 1:
                 raise RuntimeError('IMS PDP runtime no longer matches relay address')
-            peer = ipaddress.IPv6Address('fe80::1')
-            return qmi_runtime_tlvs(current[0], 6, address) + [
-                (0x26, peer.packed + b'\x80'), (0x29, struct.pack('<I', 1400)), (0x2B, b'\x06')]
+            values = qmi_runtime_tlvs(current[0], family, address)
+            if family == 6:
+                values.append((0x26, ipaddress.IPv6Address('fe80::1').packed + b'\x80'))
+            return values + [(0x29, struct.pack('<I', 1400)), (0x2B, bytes([family]))]
         if message == 0xA2:
             if client in self.sessions:
                 raise Unsupported()

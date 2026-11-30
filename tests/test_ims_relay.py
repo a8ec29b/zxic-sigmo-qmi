@@ -117,6 +117,43 @@ class IMSRelayTests(unittest.TestCase):
                 relays[1].close()
         self.assertFalse(resources.ports)
 
+    def test_ipv4_selects_non_default_interface_and_rejects_other_pdp_alias(self):
+        context, = runtime_contexts('+CGCONTRDP: 2,5,"ims","10.23.1.2"')
+        definition = SimpleNamespace(cid=2)
+        relay = IMSRelay(MagicMock(), 'serial', '192.0.2.1', '192.0.2.2', 1234)
+        addresses = '16: wan2    inet 10.23.1.2/30 scope global wan2\n'
+        routes = 'Iface Destination Gateway Flags RefCnt Use Metric Mask\n'
+        def command(args, **kwargs):
+            if args[-5:] == ['ip', '-o', '-4', 'addr', 'show']:
+                return SimpleNamespace(stdout=addresses)
+            if args[-1] == '/proc/net/route':
+                return SimpleNamespace(stdout=routes)
+            return SimpleNamespace(stdout='')
+        with (patch('zxic_qmi.ims_relay.active_runtime_contexts', return_value=[(definition, context)]),
+              patch('zxic_qmi.ims_relay.subprocess.run', side_effect=command),
+              patch('zxic_qmi.ims_relay.subprocess.Popen'),
+              patch('zxic_qmi.ims_relay.socket.socket'),
+              patch('zxic_qmi.ims_relay.handshake'),
+              patch('zxic_qmi.qmap_router.os.open', side_effect=OSError('stop before forwarding'))):
+            with self.assertRaisesRegex(OSError, 'stop before forwarding'):
+                relay.start(2, cid=2, family=4)
+        self.assertEqual(str(relay.local), '10.23.1.2/30')
+        other, = runtime_contexts('+CGCONTRDP: 3,7,"web","10.23.1.2"')
+        with (patch('zxic_qmi.ims_relay.active_runtime_contexts',
+                    side_effect=[[(definition, context)], [(definition, context), (SimpleNamespace(cid=3), other)]]),
+              patch('zxic_qmi.ims_relay.subprocess.run', side_effect=command)):
+            with self.assertRaisesRegex(RuntimeError, 'another active PDP'):
+                relay.start(2, cid=2, family=4)
+
+    def test_resources_allow_separate_families_of_one_pdp(self):
+        resources = RelayResources(46001)
+        ipv4 = ipaddress.ip_address('10.23.1.2')
+        ipv6 = ipaddress.ip_address('2001:db8::1')
+        self.assertEqual(resources.reserve(2, ipv4), 46001)
+        self.assertEqual(resources.reserve(2, ipv6), 46002)
+        with self.assertRaises(RuntimeError):
+            resources.reserve(2, ipaddress.ip_address('10.23.1.3'))
+
     def test_data_open_failure_stops_handshaken_device_relay(self):
         address = ipaddress.IPv6Interface('2001:db8::1/64')
         remote = MagicMock()

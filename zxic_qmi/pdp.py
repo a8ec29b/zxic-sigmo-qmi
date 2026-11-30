@@ -66,7 +66,7 @@ def active_runtime_contexts(at, apn):
     active = active_context_ids(at.at('AT+CGACT?'))
     contexts = []
     for definition in definitions:
-        if definition.cid not in active or definition.apn.casefold() != apn.casefold():
+        if definition.cid not in active or (apn is not None and definition.apn.casefold() != apn.casefold()):
             continue
         for context in runtime_contexts(at.at(f'AT+CGCONTRDP={definition.cid}')):
             if context.cid == definition.cid:
@@ -141,6 +141,25 @@ def ipv6_interface(context, interface, proc_if_inet6):
         if (local.is_link_local and address.packed[8:] == local.packed[8:]) or address == local:
             matches.append(ipaddress.IPv6Interface(f'{address}/{prefix}'))
     return matches[0] if len(matches) == 1 else None
+
+
+def ipv4_interface(context, ip_address_output, route_output):
+    """Match a PDP IPv4 address to one non-default device interface."""
+    if not isinstance(context.local, ipaddress.IPv4Address):
+        return None
+    defaults = {fields[0] for line in route_output.splitlines()[1:]
+                if len(fields := line.split()) >= 4 and fields[1] == '00000000'
+                and int(fields[3], 16) & 1}
+    matches = []
+    for line in ip_address_output.splitlines():
+        fields = line.split()
+        if len(fields) < 4 or fields[2] != 'inet':
+            continue
+        name = fields[1].split('@', 1)[0]
+        address = ipaddress.IPv4Interface(fields[3])
+        if address.ip == context.local:
+            matches.append((name, address))
+    return matches[0] if len(matches) == 1 and matches[0][0] not in defaults else None
 
 
 def qmi_runtime_tlvs(context, family, local=None):

@@ -9,7 +9,7 @@ import threading
 
 from .l3_relay import Heartbeat, handshake
 from .qmap_router import QmapRouterPool
-from .pdp import active_runtime_contexts, ipv6_interface
+from .pdp import active_runtime_contexts, ipv4_interface, ipv6_interface
 
 
 class RelayResources:
@@ -22,20 +22,21 @@ class RelayResources:
 
     def reserve(self, cid, address):
         with self.lock:
-            if cid in self.contexts or address in self.addresses:
+            key = cid, address.version
+            if key in self.contexts or address in self.addresses:
                 raise RuntimeError('IMS PDP or address already used by a relay')
             port = next((p for p in range(self.base_port, 65536) if p not in self.ports), None)
             if port is None:
                 raise RuntimeError('no relay UDP port available')
             self.ports.add(port)
-            self.contexts.add(cid)
+            self.contexts.add(key)
             self.addresses.add(address)
             return port
 
     def release(self, cid, address, port):
         with self.lock:
             self.ports.remove(port)
-            self.contexts.remove(cid)
+            self.contexts.remove((cid, address.version))
             self.addresses.remove(address)
 
 
@@ -54,21 +55,35 @@ class IMSRelay:
         self.statistics = (0, 0, 0, 0)
         self.stop_event = threading.Event()
 
-    def start(self, mux, cid=None):
+    def start(self, mux, cid=None, family=6):
         contexts = active_runtime_contexts(self.at, 'ims')
         if cid is not None:
             contexts = [(definition, context) for definition, context in contexts if definition.cid == cid]
         if len({definition.cid for definition, _ in contexts}) != 1:
             raise RuntimeError('expected one active IMS PDP')
-        proc = subprocess.run(self.adb + ['shell', 'cat', '/proc/net/if_inet6'], check=True,
-                              capture_output=True, text=True, timeout=5).stdout
-        names = {line.split()[-1] for line in proc.splitlines() if line.split()}
-        matches = [(definition, context, name, address)
-                   for definition, context in contexts for name in names
-                   if (address := ipv6_interface(context, name, proc)) is not None]
+        if family == 6:
+            proc = subprocess.run(self.adb + ['shell', 'cat', '/proc/net/if_inet6'], check=True,
+                                  capture_output=True, text=True, timeout=5).stdout
+            names = {line.split()[-1] for line in proc.splitlines() if line.split()}
+            matches = [(definition, context, name, address)
+                       for definition, context in contexts for name in names
+                       if (address := ipv6_interface(context, name, proc)) is not None]
+        else:
+            addresses = subprocess.run(self.adb + ['shell', 'ip', '-o', '-4', 'addr', 'show'],
+                                       check=True, capture_output=True, text=True, timeout=5).stdout
+            routes = subprocess.run(self.adb + ['shell', 'cat', '/proc/net/route'],
+                                    check=True, capture_output=True, text=True, timeout=5).stdout
+            matches = [(definition, context, name, address)
+                       for definition, context in contexts
+                       if (match := ipv4_interface(context, addresses, routes)) is not None
+                       for name, address in [match]]
         if len(matches) != 1:
             raise RuntimeError('cannot uniquely match IMS PDP to device interface')
         definition, context, interface, self.local = matches[0]
+        if family == 4:
+            all_contexts = active_runtime_contexts(self.at, None)
+            if any(other.cid != context.cid and other.local == context.local for _, other in all_contexts):
+                raise RuntimeError('IMS IPv4 address also belongs to another active PDP')
         self.context = context
         self.cid = definition.cid
         self.port = self.resources.reserve(self.cid, self.local.ip)
