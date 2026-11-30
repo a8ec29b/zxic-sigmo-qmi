@@ -176,8 +176,9 @@ class WDSTest(unittest.TestCase):
         class Relay:
             running = False
             closed = False
-            def start(self, mux):
+            def start(self, mux, cid=None):
                 self.mux = mux
+                self.cid = cid
                 self.running = True
                 return context, ipaddress.IPv6Interface('2001:db8::1/64')
             def close(self):
@@ -190,6 +191,7 @@ class WDSTest(unittest.TestCase):
         wds.families[1] = 6
         started = dict(wds.request(1, 0x20, {0x14: b'ims', 0x19: b'\x06', 0x31: b'\x02'}))
         self.assertEqual(relay.mux, 2)
+        self.assertEqual(relay.cid, 2)
         self.assertEqual(started[1], struct.pack('<I', 1))
         values = dict(wds.request(1, 0x2D, {}))
         self.assertEqual(values[0x25], ipaddress.IPv6Address('2001:db8::1').packed + b'\x40')

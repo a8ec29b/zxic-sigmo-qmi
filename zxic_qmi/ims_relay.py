@@ -26,8 +26,10 @@ class IMSRelay:
         self.statistics = (0, 0, 0, 0)
         self.stop_event = threading.Event()
 
-    def start(self, mux):
+    def start(self, mux, cid=None):
         contexts = active_runtime_contexts(self.at, 'ims')
+        if cid is not None:
+            contexts = [(definition, context) for definition, context in contexts if definition.cid == cid]
         if len({definition.cid for definition, _ in contexts}) != 1:
             raise RuntimeError('expected one active IMS PDP')
         proc = subprocess.run(self.adb + ['shell', 'cat', '/proc/net/if_inet6'], check=True,

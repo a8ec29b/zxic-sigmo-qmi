@@ -54,6 +54,26 @@ class IMSRelayTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'one active IMS PDP'):
                 relay.start(1)
 
+    def test_selected_profile_disambiguates_active_ims_contexts(self):
+        context2, context3 = runtime_contexts(
+            '+CGCONTRDP: 2,5,"ims","fe80::1234"\r\n'
+            '+CGCONTRDP: 3,6,"ims","fe80::5678"\r\nOK')
+        contexts = [(SimpleNamespace(cid=2), context2), (SimpleNamespace(cid=3), context3)]
+        relay = IMSRelay(MagicMock(), 'serial', '192.0.2.1', '192.0.2.2', 1234)
+        proc = ('20010db8000000000000000000001234 06 40 00 80 wan2\n'
+                '20010db8000000000000000000005678 07 40 00 80 wan3\n')
+        with (patch('zxic_qmi.ims_relay.active_runtime_contexts', return_value=contexts),
+              patch('zxic_qmi.ims_relay.subprocess.run', return_value=SimpleNamespace(stdout=proc)),
+              patch('zxic_qmi.ims_relay.subprocess.Popen'),
+              patch('zxic_qmi.ims_relay.socket.socket'),
+              patch('zxic_qmi.ims_relay.handshake'),
+              patch('zxic_qmi.ims_relay.os.open', side_effect=OSError('stop before forwarding'))):
+            with self.assertRaisesRegex(OSError, 'stop before forwarding'):
+                relay.start(1, cid=3)
+        self.assertEqual(relay.cid, 3)
+        self.assertEqual(relay.context, context3)
+        self.assertEqual(str(relay.local), '2001:db8::5678/64')
+
     def test_data_open_failure_stops_handshaken_device_relay(self):
         address = ipaddress.IPv6Interface('2001:db8::1/64')
         remote = MagicMock()

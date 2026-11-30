@@ -140,7 +140,8 @@ class WDS:
                 raise Unsupported()
             relay = self.relay_factory()
             try:
-                context, address = relay.start(self.bindings[client])
+                context, address = (relay.start(self.bindings[client], cid=profile[0]) if profile is not None
+                                    else relay.start(self.bindings[client]))
             except (OSError, subprocess.SubprocessError, TimeoutError) as error:
                 raise RuntimeError('cannot start IMS relay') from error
             if profile is not None and profile[0] != context.cid:
