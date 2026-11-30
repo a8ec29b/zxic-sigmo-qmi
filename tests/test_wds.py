@@ -299,6 +299,27 @@ class WDSTest(unittest.TestCase):
             with self.assertRaises(Unsupported):
                 wds.request(1, 0x20, {0x14: b'ims', 0x19: b'\x06'})
 
+    def test_existing_non_ims_profile_is_forwarded_to_relay(self):
+        context, = runtime_contexts('+CGCONTRDP: 1,5,"web","fe80::1234"')
+        class Relay:
+            running = False
+            def start(self, mux, cid=None, family=None, apn=None):
+                self.options = mux, cid, family, apn
+                self.running = True
+                return context, ipaddress.IPv6Interface('2001:db8::1234/64')
+            def close(self):
+                self.running = False
+        with tempfile.TemporaryDirectory() as directory:
+            mode = Path(directory) / 'aggregation'
+            mode.write_text('0')
+            relay = Relay()
+            wds = WDS(AT(), WDA(mode, 4), relay_factory=lambda: relay)
+            handle = dict(wds.request(1, 0x20, {0x31: b'\x01', 0x19: b'\x06'}))[1]
+            self.assertEqual(relay.options, (None, 1, None, 'web'))
+            wds.request(1, 0x21, {1: handle})
+            with self.assertRaises(Unsupported):
+                wds.request(1, 0x20, {0x14: b'web', 0x17: b'user'})
+
     def test_ims_session_requires_live_relay_and_releases_it(self):
         class ActiveAT(AT):
             def at(self, command):

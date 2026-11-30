@@ -1,4 +1,4 @@
-"""Experimental ADB transport for an already-active IPv6 IMS PDP."""
+"""Experimental ADB transport for an already-active PDP."""
 import ipaddress
 import logging
 from pathlib import Path
@@ -9,7 +9,7 @@ import threading
 
 from .l3_relay import Heartbeat, handshake
 from .qmap_router import QmapRouterPool
-from .pdp import active_runtime_contexts, ipv4_interface, ipv6_interfaces
+from .pdp import active_runtime_contexts, ipv4_interface, ipv6_default_interfaces, ipv6_interfaces
 
 
 class RelayResources:
@@ -55,8 +55,8 @@ class IMSRelay:
         self.statistics = (0, 0, 0, 0)
         self.stop_event = threading.Event()
 
-    def start(self, mux, cid=None, family=6):
-        contexts = active_runtime_contexts(self.at, 'ims')
+    def start(self, mux, cid=None, family=6, apn='ims'):
+        contexts = active_runtime_contexts(self.at, apn)
         if cid is not None:
             contexts = [(definition, context) for definition, context in contexts if definition.cid == cid]
         if len({definition.cid for definition, _ in contexts}) != 1:
@@ -91,10 +91,18 @@ class IMSRelay:
         if not matches:
             raise RuntimeError('cannot uniquely match IMS PDP to device interface')
         definition, context, interface, self.local = matches[0]
-        if self.local.version == 4:
+        if self.local.version == 4 or apn.casefold() != 'ims':
             all_contexts = active_runtime_contexts(self.at, None)
-            if any(other.cid != context.cid and other.local == context.local for _, other in all_contexts):
-                raise RuntimeError('IMS IPv4 address also belongs to another active PDP')
+            if any(other.cid != context.cid and other.local is not None and
+                   (other.local == self.local.ip or
+                    (other.local.version == 6 and self.local.version == 6 and other.local.is_link_local and
+                     other.local.packed[8:] == self.local.ip.packed[8:])) for _, other in all_contexts):
+                raise RuntimeError('PDP address also belongs to another active PDP')
+        if self.local.version == 6 and apn.casefold() != 'ims':
+            routes = subprocess.run(self.adb + ['shell', 'cat', '/proc/net/ipv6_route'],
+                                    check=True, capture_output=True, text=True, timeout=5).stdout
+            if interface in ipv6_default_interfaces(routes):
+                raise RuntimeError('PDP interface carries a default IPv6 route')
         self.context = context
         self.cid = definition.cid
         self.port = self.resources.reserve(self.cid, self.local.ip)

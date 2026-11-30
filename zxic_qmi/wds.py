@@ -150,13 +150,15 @@ class WDS:
                 if definition is None or (requested and requested.casefold() != definition.apn.casefold()):
                     raise Unsupported()
                 requested = definition.apn
-            if requested.casefold() != 'ims':
+            if not requested:
                 raise Unsupported()
             relay = self.relay_factory()
             try:
                 options = {}
                 if profile is not None:
                     options['cid'] = profile[0]
+                if requested.casefold() != 'ims':
+                    options['apn'] = requested
                 if family != 6:
                     options['family'] = family
                 context, address = relay.start(mux, **options)

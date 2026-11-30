@@ -225,3 +225,5 @@ IMS WDS 会话现支持 IPv4，以及同一 mux 上分别由两个客户端管�
 WDS Start Network 可直接使用请求中的 IPv4 或 IPv6 偏好，即使该客户端没有先发送 Set Client IP Family；若两者均指定但互相冲突则拒绝。地址族选择和冲突处理已通过模拟测试；未明确指定或请求 unspecified 时，根据活动 PDP 与接口匹配结果优先选择 IPv6，IPv6 无匹配时尝试 IPv4，多个 IPv6 匹配则拒绝。该自动选择尚未在 IPv4 蜂窝承载上验证。
 
 2026-11-30 重启实验桥加载至提交 f23f321，管理器自动重启 Sigmo，日志显示 One NZ Wi-Fi Calling 再次注册；这次恢复未建立蜂窝数据承载，不能作为新 IMS 转发路径的实机验证。随后增加 raw-IP 双栈数据分发：WDA 为 raw-IP 模式时，WDS IMS 会话可无需 mux 绑定，同一数据口按 IP 协议族分发；本地 socketpair 测试覆盖了双向收发和单通道退出。普通上网 APN、PDP 激活及实机 raw-IP 承载仍未验证。
+
+WDS Start Network 对指定的非 IMS APN 或当前 PDP 配置也可选择已有活动承载，并通过 raw-IP 或 QMAP 转发；不会创建 PDP 或配置 APN。非 IMS IPv6 接口若存在默认路由、或地址与其他活动 PDP 重叠则拒绝，IPv4 继续执行既有默认路由和地址重叠检查。这些检查及请求参数传递经过模拟测试，不能证明厂商其他进程未使用该地址；普通上网承载、认证参数和启停仍需实机验证。

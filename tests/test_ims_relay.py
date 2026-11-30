@@ -177,6 +177,28 @@ class IMSRelayTests(unittest.TestCase):
                 relay.start(2, cid=2, family=None)
         self.assertEqual(run.call_count, 1)
 
+    def test_non_ims_relay_rejects_default_route_and_shared_address(self):
+        context, = runtime_contexts('+CGCONTRDP: 1,5,"web","fe80::1234"')
+        definition = SimpleNamespace(cid=1)
+        proc = '20010db8000000000000000000001234 06 40 00 80 wan1\n'
+        route = ('00000000000000000000000000000000 00 00000000000000000000000000000000 '
+                 '00 00000000000000000000000000000000 00000010 00000000 00000000 00000001 wan1\n')
+        relay = IMSRelay(MagicMock(), 'serial', '192.0.2.1', '192.0.2.2', 1234)
+        def command(args, **kwargs):
+            return SimpleNamespace(stdout=route if args[-1] == '/proc/net/ipv6_route' else proc)
+        with (patch('zxic_qmi.ims_relay.active_runtime_contexts', return_value=[(definition, context)]),
+              patch('zxic_qmi.ims_relay.subprocess.run', side_effect=command),
+              patch('zxic_qmi.ims_relay.subprocess.Popen') as popen):
+            with self.assertRaisesRegex(RuntimeError, 'default IPv6 route'):
+                relay.start(None, cid=1, apn='web')
+            popen.assert_not_called()
+        other, = runtime_contexts('+CGCONTRDP: 2,6,"ims","fe80::1234"')
+        with (patch('zxic_qmi.ims_relay.active_runtime_contexts',
+                    side_effect=[[(definition, context)], [(definition, context), (SimpleNamespace(cid=2), other)]]),
+              patch('zxic_qmi.ims_relay.subprocess.run', return_value=SimpleNamespace(stdout=proc))):
+            with self.assertRaisesRegex(RuntimeError, 'another active PDP'):
+                relay.start(None, cid=1, apn='web')
+
     def test_resources_allow_separate_families_of_one_pdp(self):
         resources = RelayResources(46001)
         ipv4 = ipaddress.ip_address('10.23.1.2')

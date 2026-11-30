@@ -167,6 +167,12 @@ def ipv4_interface(context, ip_address_output, route_output):
     return matches[0] if len(matches) == 1 and matches[0][0] not in defaults else None
 
 
+def ipv6_default_interfaces(route_output):
+    return {fields[-1] for line in route_output.splitlines()
+            if len(fields := line.split()) >= 10 and fields[0] == '0' * 32
+            and fields[1] == '00' and int(fields[8], 16) & 1}
+
+
 def qmi_runtime_tlvs(context, family, local=None):
     """Encode known fields for WDS Get Runtime Settings.
 

@@ -1,7 +1,7 @@
 import unittest
 import ipaddress
 
-from zxic_qmi.pdp import active_runtime_contexts, ipv4_interface, ipv6_interface, qmi_runtime_tlvs, runtime_contexts
+from zxic_qmi.pdp import active_runtime_contexts, ipv4_interface, ipv6_default_interfaces, ipv6_interface, qmi_runtime_tlvs, runtime_contexts
 
 
 class PDPTest(unittest.TestCase):
@@ -41,6 +41,13 @@ class PDPTest(unittest.TestCase):
             '17: wan3    inet 10.23.1.2/30 scope global wan3\n',
             routes + 'wan3 00000000 0101170A 0003 0 0 0 00000000\n'))
         self.assertIsNone(ipv4_interface(context, addresses.replace('10.23.1.2', '10.23.1.3'), routes))
+
+    def test_ipv6_default_route_identifies_only_active_default(self):
+        routes = ('00000000000000000000000000000000 00 00000000000000000000000000000000 '
+                  '00 00000000000000000000000000000000 00000010 00000000 00000000 00000001 wan1\n'
+                  '00000000000000000000000000000000 00 00000000000000000000000000000000 '
+                  '00 00000000000000000000000000000000 ffffffff 00000001 00000001 00200200 lo\n')
+        self.assertEqual(ipv6_default_interfaces(routes), {'wan1'})
 
     def test_finds_only_matching_stable_ipv6_interface_for_ims(self):
         context, = runtime_contexts('+CGCONTRDP: 2,6,"ims",'
