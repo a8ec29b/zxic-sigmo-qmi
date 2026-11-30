@@ -303,7 +303,7 @@ class WDS:
             for tag, size in ((1, 1), (0x11, 1), (0x1d, 1), (0x2f, 1), (0xdd, 8)):
                 if tag in tlvs and len(tlvs[tag]) != size:
                     raise Malformed()
-            if (tlvs[1] != b'\0' or tlvs.get(0x11) != b'\x03' or
+            if (tlvs[1] != b'\0' or tlvs.get(0x11) not in (b'\0', b'\x02', b'\x03') or
                     tlvs.get(0x1d, b'\0')[0] not in (0, 1, 2, 3) or
                     tlvs.get(0x2f, b'\0') != b'\0' or
                     int.from_bytes(tlvs.get(0xdd, b'\0' * 8), 'little') != 0):
@@ -315,10 +315,11 @@ class WDS:
             password = tlvs.get(0x1c, b'').decode('utf-8')
             if authentication == 'none' and (username or password):
                 raise Unsupported()
+            pdp_type = {0: 'IP', 2: 'IPv6', 3: 'IPv4v6'}[tlvs[0x11][0]]
             definitions, _ = self.profiles()
             index = self.vendor_control.create(name, apn, {item.cid for item in definitions},
-                                               authentication, username, password)
-            return [(1, bytes((0, 128 + 2 * index)))]
+                                               authentication, username, password, pdp_type)
+            return [(1, bytes((0, 128 + 2 * index + (pdp_type == 'IPv6'))))]
         if message == 0x29 and self.vendor_control is not None:
             profile = tlvs[1]
             if len(profile) != 2:
@@ -327,7 +328,13 @@ class WDS:
                 raise Unsupported()
             _, vendor = self.profiles()
             item = vendor.get(profile[1])
-            if item is None or item.family != 4 or vendor_families(item, vendor) != {4, 6}:
+            if item is None:
+                raise Unsupported()
+            families = vendor_families(item, vendor)
+            other = vendor.get(128 + 2 * item.index + (item.family == 4))
+            if ((len(families) == 2 and item.family != 4) or
+                    (len(families) == 1 and (other is not None or
+                     item.pdp_type.upper() != ('IP' if item.family == 4 else 'IPV6')))):
                 raise Unsupported()
             self.vendor_control.delete_last(item.index, item.name)
             return []

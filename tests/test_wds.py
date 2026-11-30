@@ -462,7 +462,7 @@ class WDSTest(unittest.TestCase):
         fields = {1: b'\0', 0x10: b'test', 0x11: b'\x03', 0x14: b'web',
                   0x2f: b'\0', 0xdd: b'\0' * 8}
         self.assertEqual(wds.request(1, 0x27, fields), [(1, bytes((0, 140)))])
-        control.create.assert_called_once_with('test', 'web', {1, 2}, 'none', '', '')
+        control.create.assert_called_once_with('test', 'web', {1, 2}, 'none', '', '', 'IPv4v6')
         listing = dict(wds.request(1, 0x2A, {}))[1]
         self.assertEqual(listing[0], 3)
         self.assertIn(bytes((0, 140)), listing)
@@ -486,12 +486,30 @@ class WDSTest(unittest.TestCase):
         fields = {1: b'\0', 0x10: b'test', 0x11: b'\x03', 0x14: b'web',
                   0x1b: b'alice', 0x1c: b'secret', 0x1d: b'\x01'}
         profile = dict(wds.request(1, 0x27, fields))[1]
-        control.create.assert_called_once_with('test', 'web', {1, 2}, 'pap', 'alice', 'secret')
+        control.create.assert_called_once_with('test', 'web', {1, 2}, 'pap', 'alice', 'secret', 'IPv4v6')
         settings = dict(wds.request(1, 0x2B, {1: profile}))
         self.assertEqual((settings[0x1b], settings[0x1c], settings[0x1d]),
                          (b'alice', b'secret', b'\x01'))
         wds.request(1, 0x29, {1: profile})
         control.delete_last.assert_called_once_with(6, 'test')
+
+    def test_single_stack_profiles_have_one_identifier_and_can_be_deleted(self):
+        for family, pdp, tag in ((4, 'IP', 0), (6, 'IPv6', 2)):
+            with self.subTest(family=family):
+                active = f'test($)web($)($)*99#($)none($)($)cipher($){pdp}'
+                placeholder = 'test($)($)($)($)($)($)cipher($)'
+                records = {'APN_config6': active if family == 4 else placeholder,
+                           'ipv6_APN_config6': active if family == 6 else placeholder}
+                profiles = parse_vendor_apns(records)
+                control = Mock()
+                control.create.return_value = 6
+                wds = WDS(AT(), vendor_profiles=lambda: profiles, vendor_control=control)
+                fields = {1: b'\0', 0x10: b'test', 0x11: bytes([tag]), 0x14: b'web'}
+                profile = dict(wds.request(1, 0x27, fields))[1]
+                self.assertEqual(profile, bytes((0, 140 + (family == 6))))
+                self.assertEqual(dict(wds.request(1, 0x2B, {1: profile}))[0x11], bytes([tag]))
+                wds.request(1, 0x29, {1: profile})
+                control.delete_last.assert_called_once_with(6, 'test')
 
     def test_profile_discovery_and_settings_match_current_pdp_definitions(self):
         wds = WDS(AT())

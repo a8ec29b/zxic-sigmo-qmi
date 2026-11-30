@@ -43,6 +43,14 @@ class VendorAPNTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse_vendor_apns({'APN_config6': 'broken($)web'})
 
+    def test_single_stack_placeholder_is_not_a_profile(self):
+        placeholder = 'test($)($)($)($)($)($)cipher($)'
+        for family, pdp in ((4, 'IP'), (6, 'IPv6')):
+            active = f'test($)web($)($)*99#($)none($)($)cipher($){pdp}'
+            profiles = parse_vendor_apns({'APN_config1': active if family == 4 else placeholder,
+                                          'ipv6_APN_config1': active if family == 6 else placeholder})
+            self.assertEqual([(p.family, p.apn) for p in profiles], [(family, 'web')])
+
 
 if __name__ == '__main__':
     unittest.main()

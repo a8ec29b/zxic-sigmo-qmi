@@ -92,6 +92,22 @@ class VendorAPNControlTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'do not match'):
             control.credentials(item)
 
+    def test_create_single_stack_writes_only_its_address_family(self):
+        for pdp, active in (('IP', 0), ('IPv6', 1)):
+            with self.subTest(pdp=pdp):
+                control = VendorAPNControl('serial', '192.0.2.1')
+                control.login = Mock()
+                old = entry('old', 'old.example')
+                single = f'new($)new.example($)($)*99#($)none($)($)($){pdp}'
+                placeholder = 'new($)($)($)($)($)($)($)'
+                pair = (single, placeholder) if active == 0 else (placeholder, single)
+                control.state = Mock(side_effect=[state({0: (old, '')}), state({0: (old, ''), 1: pair})])
+                control.request = Mock(return_value={'result': 'success'})
+                self.assertEqual(control.create('new', 'new.example', pdp_type=pdp), 1)
+                values = control.request.call_args.args[0]
+                self.assertEqual('wan_apn' in values, active == 0)
+                self.assertEqual('ipv6_wan_apn' in values, active == 1)
+
 
 if __name__ == '__main__':
     unittest.main()

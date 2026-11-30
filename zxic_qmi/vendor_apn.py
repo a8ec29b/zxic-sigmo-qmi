@@ -18,13 +18,20 @@ class VendorAPN:
 def parse_vendor_apns(values):
     profiles = []
     for index in range(20):
+        records = {family: values.get(f'{prefix}{index}', '').split('($)')
+                   for family, prefix in ((4, 'APN_config'), (6, 'ipv6_APN_config'))}
         for family, prefix in ((4, 'APN_config'), (6, 'ipv6_APN_config')):
             value = values.get(f'{prefix}{index}', '')
             if not value:
                 continue
-            fields = value.split('($)')
+            fields = records[family]
             if len(fields) < 8:
                 raise ValueError(f'incomplete vendor APN record {index}/{family}')
+            other = records[6 if family == 4 else 4]
+            other_type = 'IP' if family == 6 else 'IPV6'
+            if (len(other) >= 8 and fields[0] == other[0] and other[7].upper() == other_type and
+                    not any(fields[pos] for pos in (1, 3, 4, 5, 7))):
+                continue
             profiles.append(VendorAPN(index, family, fields[0], fields[1],
                                       fields[4].lower(), fields[5], fields[7], fields[6]))
     return profiles

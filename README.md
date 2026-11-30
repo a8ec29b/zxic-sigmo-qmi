@@ -12,7 +12,7 @@
 
 需要在本机终端进行 Sigmo 发现测试时，可在仓库目录运行 `pkexec "$PWD/scripts/experiment-bridge.sh" 3-4`，将 `3-4` 换成实际 USB sysfs 设备名。脚本临时加载实验模块、启动转译进程，并把该 QMI 节点交给执行者访问；终端中按 Ctrl+C 会停止进程并尝试卸载模块。它尚未完成数据接口或所有 QMI 服务，不适用于日常使用。
 
-实验 IMS 转发配置中可设置 `"vendor_apn_write": true`，启用通过厂商管理服务创建和删除 APN 的部分 WDS 转译。当前支持无认证、PAP、CHAP 和 PAP+CHAP 的启用状态、APN 类型为零的双栈配置，以及删除非默认的末尾双栈配置；其他请求返回不支持。该路径需要设备厂商管理服务运行，不能作为停用厂商服务后的最终方案。Sigmo 正在直接使用 QMI 端口时，不要并发使用其他直接 QMI 客户端。
+实验 IMS 转发配置中可设置 `"vendor_apn_write": true`，启用通过厂商管理服务创建和删除 APN 的部分 WDS 转译。当前支持无认证、PAP、CHAP 和 PAP+CHAP 的启用状态、APN 类型为零的 IPv4、IPv6 和双栈配置，以及删除非默认的末尾配置；其他请求返回不支持。该路径需要设备厂商管理服务运行，不能作为停用厂商服务后的最终方案。Sigmo 正在直接使用 QMI 端口时，不要并发使用其他直接 QMI 客户端。
 
 需要多次重启时，可在本机终端运行 `pkexec "$PWD/scripts/bridge-supervisor.py" 3-4` 并保持终端打开。管理器以 root 启动本工作区的实验桥，控制接口只允许启动它的用户请求状态和重启：`scripts/bridge-control.py status`、`scripts/bridge-control.py restart`。桥日志位于 `/run/user/<用户ID>/zxic-sigmo-qmi-bridge.log`；在管理器终端按 Ctrl+C 会停止桥并退出。
 
