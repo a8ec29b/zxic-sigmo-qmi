@@ -27,10 +27,12 @@ class IMSActivator:
             if self.attempted:
                 raise RuntimeError('IMS activation already attempted; outcome is not confirmed')
             deploy = Path(__file__).resolve().parent.parent / 'scripts/deploy-ims-activate.sh'
+            print(f'IMS PDP {definition.cid} 未激活，正在请求厂商建立。', flush=True)
             subprocess.run([str(deploy), self.serial], check=True, timeout=30, stdout=subprocess.DEVNULL)
             self.attempted = True
             result = subprocess.run(['adb', '-s', self.serial, 'shell', '/tmp/zxic-ims-activate'],
                                     timeout=25, stdout=subprocess.DEVNULL)
+            print(f'IMS PDP {definition.cid} 激活 IPC 结果: {result.returncode}。', flush=True)
             if result.returncode in (2, 3, 4):
                 raise RuntimeError(f'IMS activation request failed: {result.returncode}')
             if result.returncode not in (0, 5):
@@ -40,6 +42,7 @@ class IMSActivator:
             contexts = [(item, context) for item, context in active_runtime_contexts(self.at, 'ims')
                         if item.cid == definition.cid and context.local is not None]
             if contexts:
+                print(f'IMS PDP {definition.cid} 运行时地址已就绪。', flush=True)
                 self.attempted = False
                 return contexts
             if time.monotonic() >= deadline:
