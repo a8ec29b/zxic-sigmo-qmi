@@ -1,10 +1,12 @@
 import struct
+import threading
 import unittest
 
 from test_dms import dms_request, decode_response
 from test_uim import FakeAT, request
 from zxic_qmi.dispatch import Dispatcher
 from zxic_qmi.uim import UIM
+from zxic_qmi.control import Control
 
 
 def apdu(command):
@@ -32,6 +34,61 @@ class DMS:
 
 
 class DispatcherTest(unittest.TestCase):
+    def test_wds_start_does_not_block_other_services_and_release_waits(self):
+        started, finish = threading.Event(), threading.Event()
+
+        class WDS:
+            def __init__(self):
+                self.calls = []
+
+            def request(self, client, message, tlvs):
+                self.calls.append(('request', client, message))
+                started.set()
+                if not finish.wait(5):
+                    raise RuntimeError('test timed out')
+                return [(1, struct.pack('<I', 123))]
+
+            def release(self, client):
+                self.calls.append(('release', client))
+
+        class UIMStub:
+            euicc_channels = set()
+
+            def __init__(self):
+                self.calls = []
+
+            def request(self, message, tlvs):
+                self.calls.append(message)
+                return []
+
+        wds, dms, uim = WDS(), DMS(), UIMStub()
+        control = Control(wds=wds)
+        control.clients[1].add(1)
+        dispatcher = Dispatcher(uim, dms, control, None, wds=wds)
+        body = struct.pack('<BHHH', 0, 7, 0x20, 0)
+        start = struct.pack('<BHBBB', 1, len(body) + 5, 0, 1, 1) + body
+        payload = b'\x01\x02\x00\x01\x01'
+        body = struct.pack('<BBHH', 0, 8, 0x23, len(payload)) + payload
+        release = struct.pack('<BHBBB', 1, len(body) + 5, 0, 0, 0) + body
+        try:
+            self.assertEqual(dispatcher.submit(start), [])
+            self.assertTrue(started.wait(2))
+            self.assertEqual(dispatcher.submit(request(0x3f, [])), [])
+            self.assertEqual(dispatcher.submit(release), [])
+            self.assertEqual(len(dispatcher.submit(dms_request(0x2D))), 1)
+            self.assertEqual(dms.calls, [0x2D])
+            self.assertEqual(uim.calls, [])
+            self.assertEqual(wds.calls, [('request', 1, 0x20)])
+            finish.set()
+            dispatcher.wds_start.result(timeout=2)
+            replies = dispatcher.drain()
+            self.assertEqual([reply[4] for reply in replies], [1, 11, 0])
+            self.assertEqual(uim.calls, [0x3f])
+            self.assertEqual(wds.calls, [('request', 1, 0x20), ('release', 1)])
+        finally:
+            finish.set()
+            dispatcher.shutdown()
+
     def test_malformed_frame_does_not_stop_following_requests(self):
         dms = DMS()
         dispatcher = Dispatcher(None, dms, None, None)

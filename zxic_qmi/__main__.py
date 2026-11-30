@@ -87,22 +87,26 @@ def main():
                     for response in replies:
                         os.write(bridge.fileno(), response)
                     if dispatcher.pending is None:
-                        cat.poll()
-                        for indication in uim.poll_events():
-                            os.write(bridge.fileno(), indication)
+                        if not dispatcher.wds_busy():
+                            cat.poll()
+                            for indication in uim.poll_events():
+                                os.write(bridge.fileno(), indication)
                         for indication in nas.poll_events():
                             os.write(bridge.fileno(), indication)
-                        for indication in wds.poll_events():
+                        if not dispatcher.wds_busy():
+                            for indication in wds.poll_events():
+                                os.write(bridge.fileno(), indication)
+                            for indication in wms.process_notifications():
+                                os.write(bridge.fileno(), indication)
+                    if not dispatcher.wds_busy():
+                        for indication in cat.process_notifications():
                             os.write(bridge.fileno(), indication)
-                        for indication in wms.process_notifications():
-                            os.write(bridge.fileno(), indication)
-                    for indication in cat.process_notifications():
-                        os.write(bridge.fileno(), indication)
         finally:
             try:
                 scan.cancel()
             finally:
                 try:
+                    dispatcher.shutdown()
                     wds.shutdown()
                 finally:
                     try:

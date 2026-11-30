@@ -2,6 +2,7 @@
 import struct
 import time
 import logging
+from concurrent.futures import ThreadPoolExecutor
 
 from .qmux import Request, translate
 from .uim import Malformed, Unsupported
@@ -20,6 +21,32 @@ class Dispatcher:
         self.queue = []
         self.pending = None
         self.deadline = None
+        self.wds_executor = ThreadPoolExecutor(max_workers=1) if wds is not None else None
+        self.wds_start = None
+
+    def shutdown(self):
+        if self.wds_executor is not None:
+            self.wds_executor.shutdown(wait=True)
+
+    def wds_busy(self):
+        return self.wds_start is not None
+
+    @staticmethod
+    def conflicts_with_wds_start(req):
+        if req.service in (1, 5, 10, 11, 0x1a):
+            return True
+        if req.service == 0 and req.message == 0x23:
+            return req.tlvs.get(1, b'')[:1] == b'\x01'
+        return ((req.service == 2 and req.message == 0x2e) or
+                (req.service == 3 and req.message in (0x21, 0x22, 0x23, 0x33)))
+
+    def blocked(self, req):
+        if self.wds_busy() and self.conflicts_with_wds_start(req):
+            return True
+        if self.scan is not None and self.scan.request is not None:
+            return req.service == 1 or (req.service == 0 and req.message == 0x23 and
+                                        req.tlvs.get(1, b'')[:1] == b'\x01')
+        return False
 
     def submit(self, frame):
         try:
@@ -39,15 +66,28 @@ class Dispatcher:
         replies = self.scan.poll() if self.scan else []
         if self.voice:
             replies.extend(self.voice.poll())
+        if self.wds_start is not None and self.wds_start.done():
+            future, self.wds_start = self.wds_start, None
+            try:
+                replies.append(future.result())
+            except Exception:
+                logging.exception('WDS start worker failed')
+                replies.append(self.wds_start_request.response(error=3))
         if self.pending is not None and self.timeout() == 0:
             self.pending, self.deadline = None, None
         while self.queue:
-            index = 0
-            if self.pending is not None:
-                index = next((i for i, (_, req) in enumerate(self.queue) if self.is_continuation(req)), None)
-                if index is None:
-                    break
+            index = next((i for i, (_, req) in enumerate(self.queue)
+                          if (self.pending is None or self.is_continuation(req)) and
+                          not self.blocked(req)), None)
+            if index is None:
+                break
             frame, req = self.queue.pop(index)
+            if req.service == 1 and req.message == 0x20 and self.wds_executor is not None:
+                self.wds_start_request = req
+                self.wds_start = self.wds_executor.submit(
+                    translate, frame, self.uim, self.dms, self.control, self.nas,
+                    self.cat, self.wms, self.wds, self.wda)
+                continue
             if req.service == 9 and self.voice is not None:
                 try:
                     response = self.voice.request(req)
