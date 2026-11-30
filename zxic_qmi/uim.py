@@ -339,16 +339,30 @@ class UIM:
             raise RuntimeError('unexpected EF.DIR structure')
         size, count = int.from_bytes(descriptor[2:4], 'big'), descriptor[4]
         apps = []
-        for record in range(1, count + 1):
-            sw, data = self.crsm(178, 0x2F00, record, 4, size)
-            if sw != b'\x90\x00':
-                raise RuntimeError('cannot read EF.DIR record')
-            for tag, template in _ber_items(data):
-                if tag != 0x61:
-                    continue
-                aid = dict(_ber_items(template)).get(0x4F, b'')
-                if aid.startswith(bytes.fromhex('A0000000871002')):
-                    apps.append(aid)
+        for first in range(1, count + 1, 4):
+            records = range(first, min(first + 4, count + 1))
+            commands = [f'+CRSM=178,12032,{record},4,{size}' for record in records]
+            results = []
+            if len(commands) > 1:
+                try:
+                    response = self.at.at('AT' + ';'.join(commands))
+                except ATCommandError:
+                    pass
+                else:
+                    matches = re.findall(r'\+CRSM:\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*"?([0-9a-fA-F]+)"?)?', response)
+                    if len(matches) == len(commands):
+                        results = [(bytes((int(sw1), int(sw2))), bytes.fromhex(data)) for sw1, sw2, data in matches]
+            if not results:
+                results = [self.crsm(178, 0x2F00, record, 4, size) for record in records]
+            for sw, data in results:
+                if sw != b'\x90\x00':
+                    raise RuntimeError('cannot read EF.DIR record')
+                for tag, template in _ber_items(data):
+                    if tag != 0x61:
+                        continue
+                    aid = dict(_ber_items(template)).get(0x4F, b'')
+                    if aid.startswith(bytes.fromhex('A0000000871002')):
+                        apps.append(aid)
         return apps
 
     def slot_status(self):

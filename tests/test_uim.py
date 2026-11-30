@@ -9,7 +9,7 @@ from io import StringIO
 
 from zxic_qmi.qmux import Request, translate
 from zxic_qmi.uim import UIM
-from zxic_qmi.usb_at import USBAT
+from zxic_qmi.usb_at import ATCommandError, USBAT
 
 
 def request(message, tlvs, transaction=0x1234):
@@ -51,6 +51,33 @@ class FakeAT:
 
 
 class UIMTest(unittest.TestCase):
+    def test_directory_records_are_read_together_or_individually_on_rejection(self):
+        aid = bytes.fromhex('A000000087100201')
+        class DirectoryAT(FakeAT):
+            def __init__(self, reject=False):
+                super().__init__()
+                self.reject = reject
+            def at(self, command):
+                self.commands.append(command)
+                if command == 'AT+CRSM=192,12032,0,0,15':
+                    return '+CRSM: 144,0,"620782054221000D02"\r\nOK\r\n'
+                if ';' in command:
+                    if self.reject:
+                        raise ATCommandError('ERROR')
+                    return '+CRSM: 144,0,"610A4F08A000000087100201FF"\r\n+CRSM: 144,0,"FFFFFFFFFFFFFFFFFFFFFFFFFF"\r\nOK\r\n'
+                if command == 'AT+CRSM=178,12032,1,4,13':
+                    return '+CRSM: 144,0,"610A4F08A000000087100201FF"\r\nOK\r\n'
+                if command == 'AT+CRSM=178,12032,2,4,13':
+                    return '+CRSM: 144,0,"FFFFFFFFFFFFFFFFFFFFFFFFFF"\r\nOK\r\n'
+                raise AssertionError(command)
+        for reject in (False, True):
+            with self.subTest(reject=reject):
+                at = DirectoryAT(reject)
+                uim = UIM(at)
+                self.assertEqual(uim.usim_applications(), [aid])
+                self.assertEqual(len(at.commands), 4 if reject else 2)
+                uim.shutdown()
+
     def test_write_record_uses_selected_usim_channel_once(self):
         class WriteAT(FakeAT):
             def at(self, command):
