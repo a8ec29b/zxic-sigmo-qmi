@@ -13,6 +13,29 @@ spec.loader.exec_module(module)
 
 
 class SupervisorTest(unittest.TestCase):
+    def test_proxy_lifecycle_owns_only_the_process_it_starts(self):
+        proxy = module.ProxySupervisor(None)
+        child = Mock(pid=44)
+        child.poll.return_value = None
+        with patch.object(proxy, 'socket_ready', side_effect=[False, True]), \
+             patch.object(module.subprocess, 'Popen', return_value=child) as popen:
+            self.assertEqual(proxy.start()['pid'], 44)
+            self.assertTrue(proxy.start()['running'])
+            popen.assert_called_once()
+            self.assertEqual(popen.call_args.args[0], ['/usr/libexec/qmi-proxy', '--no-exit'])
+            proxy.stop()
+            child.terminate.assert_called_once()
+            child.wait.assert_called_once_with(timeout=10)
+
+    def test_existing_proxy_is_not_adopted_or_stopped(self):
+        proxy = module.ProxySupervisor(None)
+        with patch.object(proxy, 'socket_ready', return_value=True), \
+             patch.object(module.subprocess, 'Popen') as popen:
+            with self.assertRaisesRegex(RuntimeError, '已有 QMI 代理'):
+                proxy.start()
+            self.assertFalse(proxy.stop()['running'])
+            popen.assert_not_called()
+
     def test_recovery_restarts_only_running_managed_sigmo(self):
         supervisor, log = Mock(), StringIO()
         user = Mock(pw_uid=1000, pw_gid=1001, pw_name='tester', pw_dir='/home/tester')

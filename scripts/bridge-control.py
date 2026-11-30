@@ -6,8 +6,8 @@ from pathlib import Path
 import socket
 import sys
 
-if len(sys.argv) != 2 or sys.argv[1] not in ('status', 'restart', 'sigmo-status', 'sigmo-start', 'sigmo-stop', 'sigmo-restart'):
-    raise SystemExit('用法: scripts/bridge-control.py {status|restart|sigmo-status|sigmo-start|sigmo-stop|sigmo-restart}')
+if len(sys.argv) != 2 or sys.argv[1] not in ('status', 'restart', 'sigmo-status', 'sigmo-start', 'sigmo-stop', 'sigmo-restart', 'proxy-status', 'proxy-start', 'proxy-stop'):
+    raise SystemExit('用法: scripts/bridge-control.py {status|restart|sigmo-status|sigmo-start|sigmo-stop|sigmo-restart|proxy-status|proxy-start|proxy-stop}')
 
 endpoint = Path('/run/user') / str(os.getuid()) / 'zxic-sigmo-qmi-bridge.sock'
 with socket.socket(socket.AF_UNIX) as client:

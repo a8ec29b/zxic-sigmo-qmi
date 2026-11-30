@@ -10,6 +10,7 @@ import socket
 import stat
 import struct
 import subprocess
+import time
 
 
 class Supervisor:
@@ -116,6 +117,49 @@ class SigmoSupervisor:
         return True
 
 
+class ProxySupervisor:
+    def __init__(self, log):
+        self.log = log
+        self.child = None
+
+    def status(self):
+        return {'running': self.child is not None and self.child.poll() is None,
+                'pid': self.child.pid if self.child is not None else None,
+                'exit_code': self.child.poll() if self.child is not None else None}
+
+    @staticmethod
+    def socket_ready():
+        with socket.socket(socket.AF_UNIX) as probe:
+            try:
+                probe.connect('\0qmi-proxy')
+                return True
+            except ConnectionRefusedError:
+                return False
+
+    def start(self):
+        if self.status()['running']:
+            return self.status()
+        if self.socket_ready():
+            raise RuntimeError('已有 QMI 代理运行，管理器不会接管它')
+        self.child = subprocess.Popen(['/usr/libexec/qmi-proxy', '--no-exit'],
+                                      stdout=self.log, stderr=subprocess.STDOUT, start_new_session=True)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if self.child.poll() is not None:
+                raise RuntimeError('QMI 代理启动失败，请查看桥接日志')
+            if self.socket_ready():
+                return self.status()
+            time.sleep(0.05)
+        self.stop()
+        raise RuntimeError('QMI 代理启动超时')
+
+    def stop(self):
+        if self.status()['running']:
+            self.child.terminate()
+            self.child.wait(timeout=10)
+        return self.status()
+
+
 def recover_sigmo(supervisor, sigmo, log):
     event = supervisor.events()
     if sigmo is None:
@@ -182,6 +226,7 @@ def main():
         supervisor = Supervisor(script, args.device, log, args.sim_command)
         sigmo_log = os.fdopen(sigmo_fd, 'a', buffering=1) if sigmo_fd is not None else None
         sigmo = SigmoSupervisor(args.sigmo.resolve(), uid, sigmo_log) if sigmo_log else None
+        proxy = ProxySupervisor(log)
         try:
             supervisor.start()
             print(f'桥接管理器运行中；日志: {logpath}；按 Ctrl+C 停止。', flush=True)
@@ -204,10 +249,15 @@ def main():
                             result = supervisor.restart()
                         elif command in ('sigmo-status', 'sigmo-start', 'sigmo-stop', 'sigmo-restart') and sigmo:
                             result = getattr(sigmo, command.removeprefix('sigmo-'))()
+                        elif command in ('proxy-status', 'proxy-start', 'proxy-stop'):
+                            action = command.removeprefix('proxy-')
+                            if action != 'status' and sigmo and sigmo.status()['running']:
+                                raise RuntimeError('请先停止受管理的 Sigmo')
+                            result = getattr(proxy, action)()
                         else:
                             result = {'error': 'unsupported command'}
                         connection.sendall((json.dumps(result) + '\n').encode())
-                    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+                    except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
                         try:
                             connection.sendall((json.dumps({'error': str(error)}) + '\n').encode())
                         except OSError:
@@ -219,11 +269,14 @@ def main():
                     sigmo_log.close()
             finally:
                 try:
-                    supervisor.stop()
+                    proxy.stop()
                 finally:
-                    os.close(supervisor.event_read)
-                    os.close(supervisor.event_write)
-                    endpoint.unlink(missing_ok=True)
+                    try:
+                        supervisor.stop()
+                    finally:
+                        os.close(supervisor.event_read)
+                        os.close(supervisor.event_write)
+                        endpoint.unlink(missing_ok=True)
 
 
 if __name__ == '__main__':
