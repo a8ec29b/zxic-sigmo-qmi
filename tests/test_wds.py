@@ -8,6 +8,7 @@ from test_uim import decode_response
 from zxic_qmi.control import Control
 from zxic_qmi.qmux import translate
 from zxic_qmi.wds import WDS
+from zxic_qmi.vendor_apn import parse_vendor_apns
 from zxic_qmi.wda import WDA
 from zxic_qmi.pdp import runtime_contexts
 from zxic_qmi.uim import Malformed, Unsupported
@@ -405,6 +406,51 @@ class WDSTest(unittest.TestCase):
         wds.families[1] = 6
         with self.assertRaises(Unsupported):
             wds.request(1, 0x20, {0x14: b'ims', 0x19: b'\x04'})
+
+    def test_vendor_profiles_list_and_use_apn_without_conflating_cid(self):
+        record = 'one nz($)web($)($)*99#($)none($)($)cipher($)IPv4v6'
+        profiles = parse_vendor_apns({'APN_config6': record, 'ipv6_APN_config6': record})
+        context, = runtime_contexts('+CGCONTRDP: 1,5,"web","fe80::1234"')
+        class Relay:
+            running = False
+            def start(self, mux, family=None, apn=None):
+                self.options = mux, family, apn
+                self.running = True
+                return context, ipaddress.IPv6Interface('2001:db8::1234/64')
+            def close(self):
+                self.running = False
+        with tempfile.TemporaryDirectory() as directory:
+            mode = Path(directory) / 'aggregation'
+            mode.write_text('0')
+            relay = Relay()
+            wds = WDS(AT(), WDA(mode, 4), lambda: relay, lambda: profiles)
+            listing = dict(wds.request(1, 0x2A, {}))[1]
+            self.assertEqual(listing[0], 4)
+            self.assertIn(bytes((0, 140)), listing)
+            self.assertIn(bytes((0, 141)), listing)
+            settings = dict(wds.request(1, 0x2B, {1: bytes((0, 140))}))
+            self.assertEqual(settings[0x14], b'web')
+            self.assertEqual(settings[0x11], b'\x03')
+            self.assertEqual(settings[0x1d], b'\x00')
+            self.assertNotIn(0x1c, settings)
+            handle = dict(wds.request(1, 0x20, {0x31: bytes([140]), 0x19: b'\x06'}))[1]
+            self.assertEqual(relay.options, (None, None, 'web'))
+            wds.request(1, 0x21, {1: handle})
+            with self.assertRaises(Unsupported):
+                wds.request(1, 0x20, {0x31: bytes([140]), 0x14: b'other'})
+
+    def test_vendor_profile_authentication_is_not_assumed_for_existing_pdp(self):
+        profiles = parse_vendor_apns({'APN_config6':
+            'test($)web($)($)*99#($)pap($)alice($)cipher($)IP'})
+        with tempfile.TemporaryDirectory() as directory:
+            mode = Path(directory) / 'aggregation'
+            mode.write_text('0')
+            wds = WDS(AT(), WDA(mode, 4), lambda: self.fail('unexpected relay'), lambda: profiles)
+            settings = dict(wds.request(1, 0x2B, {1: bytes((0, 140))}))
+            self.assertEqual(settings[0x1d], b'\x01')
+            self.assertEqual(settings[0x1b], b'alice')
+            with self.assertRaises(Unsupported):
+                wds.request(1, 0x20, {0x31: bytes([140])})
 
     def test_profile_discovery_and_settings_match_current_pdp_definitions(self):
         wds = WDS(AT())

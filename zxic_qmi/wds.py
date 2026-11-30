@@ -7,15 +7,17 @@ import time
 
 from .pdp import context_activity, context_definitions, qmi_runtime_tlvs, runtime_contexts
 from .uim import Malformed, Unsupported
+from .vendor_apn import qmi_vendor_profiles, vendor_families
 
 
 class WDS:
-    def __init__(self, at, wda=None, relay_factory=None):
+    def __init__(self, at, wda=None, relay_factory=None, vendor_profiles=None):
         self.at = at
         self.wda = wda
         self.bindings = {}
         self.families = {}
         self.relay_factory = relay_factory
+        self.vendor_profiles = vendor_profiles
         self.sessions = {}
         self.next_handle = 1
         self.disconnected = set()
@@ -23,6 +25,16 @@ class WDS:
         self.suppressed = set()
         self.extended = set()
         self.runtime_snapshots = {}
+
+    def profiles(self):
+        definitions = context_definitions(self.at.at('AT+CGDCONT?'))
+        if self.vendor_profiles is None:
+            return definitions, {}
+        try:
+            vendor = qmi_vendor_profiles(self.vendor_profiles(), {item.cid for item in definitions})
+        except (OSError, subprocess.SubprocessError, ValueError) as error:
+            raise RuntimeError('cannot read vendor APN profiles') from error
+        return definitions, vendor
 
     def release(self, client):
         session = self.sessions.pop(client, None)
@@ -140,23 +152,39 @@ class WDS:
                 raise Unsupported()
             if tlvs.get(0x30, b'\x01') != b'\x01' or tlvs.get(0x35, b'\x01') != b'\x01':
                 raise Unsupported()
-            definitions = context_definitions(self.at.at('AT+CGDCONT?'))
+            definitions, vendor = self.profiles()
             profile = tlvs.get(0x31)
             if profile is not None and len(profile) != 1:
                 raise Malformed()
             requested = tlvs.get(0x14, b'').decode('ascii')
+            cid = None
             if profile is not None:
                 definition = next((d for d in definitions if d.cid == profile[0]), None)
-                if definition is None or (requested and requested.casefold() != definition.apn.casefold()):
+                vendor_profile = vendor.get(profile[0])
+                if definition is not None:
+                    cid = definition.cid
+                    profile_apn = definition.apn
+                elif vendor_profile is not None:
+                    profile_apn = vendor_profile.apn
+                    supported = vendor_families(vendor_profile, vendor)
+                    if family is not None and family not in supported:
+                        raise Unsupported()
+                    if family is None and len(supported) == 1:
+                        family = vendor_profile.family
+                    if vendor_profile.authentication != 'none' or vendor_profile.username:
+                        raise Unsupported()
+                else:
                     raise Unsupported()
-                requested = definition.apn
+                if requested and requested.casefold() != profile_apn.casefold():
+                    raise Unsupported()
+                requested = profile_apn
             if not requested:
                 raise Unsupported()
             relay = self.relay_factory()
             try:
                 options = {}
-                if profile is not None:
-                    options['cid'] = profile[0]
+                if cid is not None:
+                    options['cid'] = cid
                 if requested.casefold() != 'ims':
                     options['apn'] = requested
                 if family != 6:
@@ -164,7 +192,7 @@ class WDS:
                 context, address = relay.start(mux, **options)
             except (OSError, subprocess.SubprocessError, TimeoutError) as error:
                 raise RuntimeError('cannot start IMS relay') from error
-            if ((profile is not None and profile[0] != context.cid) or
+            if ((cid is not None and cid != context.cid) or
                     (family is not None and family != address.version) or
                     any(self.bindings.get(owner) == mux and session[3].version == address.version
                         for owner, session in self.sessions.items())):
@@ -274,21 +302,37 @@ class WDS:
                 raise Malformed()
             if profile_type != b'\0':
                 raise Unsupported()
-            definitions = context_definitions(self.at.at('AT+CGDCONT?'))
-            entries = b''.join(bytes((0, item.cid, 0)) for item in definitions)
-            return [(1, bytes((len(definitions),)) + entries)]
+            definitions, vendor = self.profiles()
+            entries = [bytes((0, item.cid, 0)) for item in definitions]
+            for qmi_id, item in vendor.items():
+                name = f'{item.name} (IPv{item.family})'.encode('utf-8')
+                if len(name) > 255:
+                    raise RuntimeError('vendor APN name is too long')
+                entries.append(bytes((0, qmi_id, len(name))) + name)
+            return [(1, bytes((len(entries),)) + b''.join(entries))]
         if message == 0x2B:
             profile = tlvs[1]
             if len(profile) != 2:
                 raise Malformed()
             if profile[0] != 0:
                 raise Unsupported()
-            definitions = context_definitions(self.at.at('AT+CGDCONT?'))
+            definitions, vendor = self.profiles()
             definition = next((item for item in definitions if item.cid == profile[1]), None)
-            if definition is None:
+            if definition is not None:
+                values = [(0x14, definition.apn.encode('ascii'))]
+                pdp_type = {'IP': 0, 'IPV6': 2, 'IPV4V6': 3, 'NON-IP': 4}.get(definition.pdp_type)
+            elif (item := vendor.get(profile[1])) is not None:
+                values = [(0x10, f'{item.name} (IPv{item.family})'.encode('utf-8')),
+                          (0x14, item.apn.encode('ascii'))]
+                families = vendor_families(item, vendor)
+                pdp_type = 3 if len(families) == 2 else (0 if item.family == 4 else 2)
+                auth = {'none': 0, 'pap': 1, 'chap': 2, 'pap_chap': 3}.get(item.authentication)
+                if auth is not None:
+                    values.append((0x1d, bytes([auth])))
+                if item.username:
+                    values.append((0x1b, item.username.encode('utf-8')))
+            else:
                 raise Malformed()
-            values = [(0x14, definition.apn.encode('ascii'))]
-            pdp_type = {'IP': 0, 'IPV6': 2, 'IPV4V6': 3, 'NON-IP': 4}.get(definition.pdp_type)
             if pdp_type is not None:
                 values.append((0x11, bytes((pdp_type,))))
             return values

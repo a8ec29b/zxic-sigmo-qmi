@@ -2,7 +2,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from zxic_qmi.vendor_apn import parse_vendor_apns, read_vendor_apns
+from zxic_qmi.vendor_apn import parse_vendor_apns, qmi_vendor_profiles, read_vendor_apns, vendor_families
 
 
 class VendorAPNTest(unittest.TestCase):
@@ -19,13 +19,25 @@ class VendorAPNTest(unittest.TestCase):
         self.assertNotIn('encrypted', repr(profiles))
 
     def test_read_uses_persisted_nv_values(self):
-        output = ('APN_config6=one nz($)web($)($)*99#($)none($)($)cipher($)IPv4v6\r\n'
-                  'ipv6_APN_config6=one nz($)web($)($)*99#($)none($)($)cipher($)IPv4v6\r\n'
-                  'APN_config7=\r\nipv6_APN_config7=\r\n')
+        record = 'one nz($)web($)($)*99#($)none($)($)cipher($)IPv4v6'
+        output = ''.join(f'{prefix}{i}={record if i == 6 else ""}\r\n'
+                         for i in range(20) for prefix in ('APN_config', 'ipv6_APN_config'))
         with patch('zxic_qmi.vendor_apn.subprocess.run', return_value=SimpleNamespace(stdout=output)) as run:
             profiles = read_vendor_apns('device')
         self.assertEqual([(p.index, p.family, p.apn) for p in profiles], [(6, 4, 'web'), (6, 6, 'web')])
         self.assertEqual(run.call_args.args[0][:4], ['adb', '-s', 'device', 'shell'])
+
+    def test_stable_ids_and_dual_stack_requires_matching_credentials(self):
+        v4 = 'one nz($)web($)($)*99#($)none($)($)cipher($)IPv4v6'
+        profiles = qmi_vendor_profiles(parse_vendor_apns({'APN_config6': v4, 'ipv6_APN_config6': v4}), {1, 2})
+        self.assertEqual(set(profiles), {140, 141})
+        self.assertEqual(vendor_families(profiles[140], profiles), {4, 6})
+        different = v4.replace('cipher', 'other')
+        profiles = qmi_vendor_profiles(parse_vendor_apns({'APN_config6': v4, 'ipv6_APN_config6': different}), set())
+        self.assertEqual(vendor_families(profiles[140], profiles), {4})
+        self.assertEqual(vendor_families(profiles[141], profiles), {6})
+        with self.assertRaisesRegex(RuntimeError, 'conflicts'):
+            qmi_vendor_profiles(list(profiles.values()), {140})
 
     def test_incomplete_record_is_not_silently_interpreted(self):
         with self.assertRaises(ValueError):
