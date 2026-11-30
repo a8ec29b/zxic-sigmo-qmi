@@ -1,0 +1,108 @@
+"""Manage vendor APN entries through the device's management service."""
+import base64
+import http.cookiejar
+import json
+import subprocess
+import urllib.parse
+import urllib.request
+
+
+class VendorAPNControl:
+    def __init__(self, serial, address):
+        self.serial = serial
+        self.base = 'http://' + address
+        self.opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}),
+            urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+
+    def request(self, values, *, post=False):
+        data = urllib.parse.urlencode(values)
+        endpoint = 'goform_set_cmd_process' if post else 'goform_get_cmd_process'
+        url = self.base + '/goform/' + endpoint
+        request = urllib.request.Request(url if post else url + '?' + data,
+                                         data=data.encode() if post else None,
+                                         headers={'Referer': self.base + '/index.html'})
+        try:
+            with self.opener.open(request, timeout=12) as response:
+                return json.load(response)
+        except (OSError, ValueError) as error:
+            raise RuntimeError('vendor APN management request failed') from error
+
+    def login(self):
+        try:
+            result = subprocess.run(['adb', '-s', self.serial, 'shell', 'nv', 'get', 'admin_Password'],
+                                    check=True, capture_output=True, text=True, timeout=15)
+        except (OSError, subprocess.SubprocessError) as error:
+            raise RuntimeError('cannot read vendor management credentials') from error
+        password = base64.b64encode(result.stdout.strip().encode()).decode()
+        response = self.request({'goformId': 'LOGIN', 'password': password}, post=True)
+        if response.get('result') not in ('0', '4'):
+            raise RuntimeError('vendor management login failed')
+
+    def state(self):
+        keys = ['apn_mode', 'apn_index', 'apn_num_preset']
+        keys += [prefix + str(index) for index in range(20)
+                 for prefix in ('APN_configtmp', 'ipv6_APN_configtmp')]
+        state = self.request({'multi_data': 1, 'cmd': ','.join(keys)})
+        if any(key not in state for key in keys):
+            raise RuntimeError('incomplete vendor APN list')
+        return state
+
+    @staticmethod
+    def records(state):
+        return [(state['APN_configtmp' + str(index)],
+                 state['ipv6_APN_configtmp' + str(index)]) for index in range(20)]
+
+    def create(self, name, apn):
+        """Append a dual-stack APN with no authentication and return its slot."""
+        self.login()
+        before = self.state()
+        records = self.records(before)
+        occupied = [index for index, record in enumerate(records) if any(record)]
+        index = len(occupied)
+        limit = int(before['apn_num_preset'] or 10)
+        if occupied != list(range(index)) or index >= min(limit, 20):
+            raise RuntimeError('vendor APN list has no appendable slot')
+        if any(entry.split('($)', 1)[0] == name for record in records for entry in record if entry):
+            raise RuntimeError('vendor APN name already exists')
+        values = {'goformId': 'APN_PROC_EX', 'apn_action': 'save', 'apn_mode': 'manual',
+                  'profile_name': name, 'wan_dial': '*99#', 'pdp_type': 'IPv4v6',
+                  'pdp_select': 'auto', 'index': index, 'wan_apn': apn, 'ppp_auth_mode': 'none',
+                  'ppp_username': '', 'ppp_passtmp': '', 'dns_mode': 'auto',
+                  'prefer_dns_manual': '', 'standby_dns_manual': '', 'ipv6_wan_apn': apn,
+                  'ipv6_ppp_auth_mode': 'none', 'ipv6_ppp_username': '', 'ipv6_ppp_passtmp': ''}
+        response = self.request(values, post=True)
+        if response.get('result') != 'success':
+            raise RuntimeError('vendor APN creation failed')
+        after = self.state()
+        created = self.records(after)
+        expected = (name, apn, 'none', '', 'IPv4v6')
+        for entry in created[index]:
+            fields = entry.split('($)')
+            if len(fields) < 8 or (fields[0], fields[1], fields[4].lower(), fields[5], fields[7]) != expected:
+                raise RuntimeError('vendor APN creation could not be verified')
+        if (created[:index] != records[:index] or created[index + 1:] != records[index + 1:] or
+                (after['apn_mode'], after['apn_index']) != (before['apn_mode'], before['apn_index'])):
+            raise RuntimeError('vendor APN list changed during creation')
+        return index
+
+    def delete_last(self, index, name):
+        """Delete the named last entry without renumbering other APN entries."""
+        self.login()
+        before = self.state()
+        records = self.records(before)
+        occupied = [i for i, record in enumerate(records) if any(record)]
+        if (not occupied or index != occupied[-1] or index < 1 or
+                (before['apn_mode'] == 'manual' and before['apn_index'] == str(index)) or
+                any(not entry or entry.split('($)', 1)[0] != name for entry in records[index])):
+            raise RuntimeError('vendor APN entry cannot be safely deleted')
+        response = self.request({'goformId': 'APN_PROC_EX', 'apn_action': 'delete',
+                                 'apn_mode': 'manual', 'index': index}, post=True)
+        if response.get('result') != 'success':
+            raise RuntimeError('vendor APN deletion failed')
+        after = self.state()
+        remaining = self.records(after)
+        if (remaining[:index] != records[:index] or any(remaining[index]) or
+                remaining[index + 1:] != records[index + 1:] or
+                (after['apn_mode'], after['apn_index']) != (before['apn_mode'], before['apn_index'])):
+            raise RuntimeError('vendor APN deletion could not be verified')

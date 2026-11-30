@@ -1,0 +1,61 @@
+import unittest
+from unittest.mock import Mock
+
+from zxic_qmi.vendor_apn_control import VendorAPNControl
+
+
+def state(records, current='0'):
+    values = {'apn_mode': 'manual', 'apn_index': current, 'apn_num_preset': ''}
+    for index in range(20):
+        v4, v6 = records.get(index, ('', ''))
+        values['APN_configtmp' + str(index)] = v4
+        values['ipv6_APN_configtmp' + str(index)] = v6
+    return values
+
+
+def entry(name, apn):
+    return f'{name}($){apn}($)($)*99#($)none($)($)($)IPv4v6'
+
+
+class VendorAPNControlTest(unittest.TestCase):
+    def test_append_and_delete_last_preserve_existing_records(self):
+        control = VendorAPNControl('serial', '192.0.2.1')
+        control.login = Mock()
+        original = state({0: (entry('old', 'old.example'), '')})
+        added = state({0: (entry('old', 'old.example'), ''),
+                       1: (entry('new', 'new.example'), entry('new', 'new.example'))})
+        control.state = Mock(side_effect=[original, added, added, original])
+        control.request = Mock(return_value={'result': 'success'})
+        self.assertEqual(control.create('new', 'new.example'), 1)
+        params = control.request.call_args.args[0]
+        self.assertEqual((params['index'], params['wan_apn'], params['ipv6_wan_apn']),
+                         (1, 'new.example', 'new.example'))
+        control.delete_last(1, 'new')
+        self.assertEqual(control.request.call_args.args[0]['index'], 1)
+
+    def test_rejects_non_last_or_current_entry_before_writing(self):
+        control = VendorAPNControl('serial', '192.0.2.1')
+        control.login = Mock()
+        control.request = Mock()
+        a, b = entry('a', 'a.example'), entry('b', 'b.example')
+        control.state = Mock(return_value=state({0: (a, a), 1: (b, b)}, current='1'))
+        with self.assertRaises(RuntimeError):
+            control.delete_last(1, 'b')
+        with self.assertRaises(RuntimeError):
+            control.delete_last(0, 'a')
+        control.request.assert_not_called()
+
+    def test_create_does_not_report_success_for_wrong_readback(self):
+        control = VendorAPNControl('serial', '192.0.2.1')
+        control.login = Mock()
+        control.request = Mock(return_value={'result': 'success'})
+        a = entry('a', 'a.example')
+        wrong = entry('b', 'wrong.example')
+        control.state = Mock(side_effect=[state({0: (a, a)}),
+                                          state({0: (a, a), 1: (wrong, wrong)})])
+        with self.assertRaisesRegex(RuntimeError, 'could not be verified'):
+            control.create('b', 'b.example')
+
+
+if __name__ == '__main__':
+    unittest.main()
