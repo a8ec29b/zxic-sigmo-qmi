@@ -118,14 +118,22 @@ class WDS:
                     del self.sessions[owner]
                     self.disconnected.discard(owner)
                     self.runtime_snapshots.pop(owner, None)
-            if (self.relay_factory is None or client not in self.bindings or client in self.sessions or
-                    any(self.bindings.get(owner) == self.bindings[client] and
-                        self.families.get(owner, 6) == self.families.get(client, 6) for owner in self.sessions)):
+            if self.relay_factory is None or client not in self.bindings or client in self.sessions:
                 raise Unsupported()
             if set(tlvs) - {0x14, 0x19, 0x30, 0x31, 0x35}:
                 raise Unsupported()
-            family = self.families.get(client, 6)
-            if tlvs.get(0x19, bytes([family])) != bytes([family]):
+            preference = tlvs.get(0x19)
+            if preference is not None and len(preference) != 1:
+                raise Malformed()
+            if preference is not None and preference[0] not in (4, 6):
+                raise Unsupported()
+            selected = preference[0] if preference is not None else None
+            configured = self.families.get(client)
+            if selected is not None and configured is not None and selected != configured:
+                raise Unsupported()
+            family = selected or configured or 6
+            if any(self.bindings.get(owner) == self.bindings[client] and session[3].version == family
+                   for owner, session in self.sessions.items()):
                 raise Unsupported()
             if tlvs.get(0x30, b'\x01') != b'\x01' or tlvs.get(0x35, b'\x01') != b'\x01':
                 raise Unsupported()

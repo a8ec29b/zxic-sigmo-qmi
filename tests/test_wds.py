@@ -234,6 +234,28 @@ class WDSTest(unittest.TestCase):
         self.assertEqual(dict(wds.request(2, 0x22, {}))[1], b'\x02')
         wds.request(2, 0x21, {1: second})
 
+    def test_start_uses_explicit_family_without_prior_client_preference(self):
+        context, = runtime_contexts('+CGCONTRDP: 2,6,"ims","10.23.1.2"')
+        class Relay:
+            running = False
+            def start(self, mux, family=6):
+                self.running = True
+                self.family = family
+                return context, ipaddress.IPv4Interface('10.23.1.2/30')
+            def close(self):
+                self.running = False
+        relay = Relay()
+        wds = WDS(AT(), relay_factory=lambda: relay)
+        wds.bindings[1] = 2
+        handle = dict(wds.request(1, 0x20, {0x14: b'ims', 0x19: b'\x04'}))[1]
+        self.assertEqual(relay.family, 4)
+        wds.request(1, 0x21, {1: handle})
+        wds.families[1] = 6
+        with self.assertRaises(Unsupported):
+            wds.request(1, 0x20, {0x14: b'ims', 0x19: b'\x04'})
+        with self.assertRaises(Malformed):
+            wds.request(1, 0x20, {0x14: b'ims', 0x19: b'\x04\x06'})
+
     def test_ims_session_requires_live_relay_and_releases_it(self):
         class ActiveAT(AT):
             def at(self, command):
@@ -310,12 +332,13 @@ class WDSTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'PDP is inactive'):
             wds.request(1, 0x2D, {})
 
-    def test_ims_rejects_ipv4_and_missing_transport(self):
+    def test_ims_rejects_conflicting_family_and_missing_transport(self):
         wds = WDS(AT())
         wds.bindings[1] = 2
         with self.assertRaises(Unsupported):
             wds.request(1, 0x20, {0x14: b'ims', 0x19: b'\x06'})
         wds.relay_factory = lambda: self.fail('must not start relay')
+        wds.families[1] = 6
         with self.assertRaises(Unsupported):
             wds.request(1, 0x20, {0x14: b'ims', 0x19: b'\x04'})
 
