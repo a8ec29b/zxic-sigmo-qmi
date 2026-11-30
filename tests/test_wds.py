@@ -30,6 +30,22 @@ class AT:
 
 
 class WDSTest(unittest.TestCase):
+    def test_shared_pdp_is_released_after_last_client(self):
+        class Relay:
+            interface = 'wan2'
+            def close(self):
+                pass
+        context, = runtime_contexts('+CGCONTRDP: 2,6,"ims","fe80::1"')
+        activator = Mock()
+        wds = WDS(AT(), activator=activator)
+        address = ipaddress.IPv6Interface('2001:db8::1/64')
+        wds.sessions[1] = (10, Relay(), context, address)
+        wds.sessions[2] = (11, Relay(), context, address)
+        wds.request(1, 0x21, {1: struct.pack('<I', 10)})
+        activator.release.assert_not_called()
+        wds.release(2)
+        activator.release.assert_called_once_with(2, 'wan2', address.ip)
+
     def test_status_subscriptions_detect_dns_changes_and_suppress_disconnect(self):
         class RuntimeAT:
             dns = '2001:db8::53'

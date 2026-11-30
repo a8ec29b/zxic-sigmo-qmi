@@ -95,6 +95,7 @@ class IMSRelay:
         if not matches:
             raise RuntimeError('cannot uniquely match IMS PDP to device interface')
         definition, context, interface, self.local = matches[0]
+        self.interface = interface
         if self.local.version == 4 or apn.casefold() != 'ims':
             all_contexts = active_runtime_contexts(self.at, None)
             if any(other.cid != context.cid and other.local is not None and

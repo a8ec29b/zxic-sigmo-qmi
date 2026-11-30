@@ -61,18 +61,19 @@ def main():
         relay_factory = None
         vendor_profiles = None
         vendor_control = None
+        activator = None
         if args.experimental_ims_relay:
             config = json.loads(args.experimental_ims_relay.read_text())
             serial = (at.path / 'serial').read_text().strip()
             router_pool = QmapRouterPool()
             relay_resources = RelayResources(config['port'])
-            activator = IMSActivator(at, serial) if config.get('activate_ims') is True else None
+            activator = IMSActivator(at, serial, config.get('release_ims') is True) if config.get('activate_ims') is True else None
             vendor_profiles = lambda: read_vendor_apns(serial)
             if config.get('vendor_apn_write') is True:
                 vendor_control = VendorAPNControl(serial, config['peer'])
             relay_factory = lambda: IMSRelay(at, serial, config['host'], config['peer'], config['port'],
                                              router_pool=router_pool, resources=relay_resources, activator=activator)
-        wds = WDS(at, wda, relay_factory, vendor_profiles, vendor_control)
+        wds = WDS(at, wda, relay_factory, vendor_profiles, vendor_control, activator)
         control = Control(cat, wms, voice, wds, wda, uim, nas)
         scan = NetworkScan(args.device)
         dispatcher = Dispatcher(uim, dms, control, nas, cat=cat, wms=wms, scan=scan, voice=voice, wds=wds, wda=wda)

@@ -35,8 +35,8 @@ class Dispatcher:
     def conflicts_with_wds_start(req):
         if req.service in (1, 5, 10, 11, 0x1a):
             return True
-        if req.service == 0 and req.message == 0x23:
-            return req.tlvs.get(1, b'')[:1] == b'\x01'
+        if req.service == 0:
+            return True
         return ((req.service == 2 and req.message == 0x2e) or
                 (req.service == 3 and req.message in (0x21, 0x22, 0x23, 0x33)))
 
@@ -82,7 +82,9 @@ class Dispatcher:
             if index is None:
                 break
             frame, req = self.queue.pop(index)
-            if req.service == 1 and req.message == 0x20 and self.wds_executor is not None:
+            is_wds_close = (req.service == 0 and req.message == 0x23 and
+                            req.tlvs.get(1, b'')[:1] == b'\x01')
+            if self.wds_executor is not None and ((req.service == 1 and req.message in (0x20, 0x21)) or is_wds_close):
                 self.wds_start_request = req
                 self.wds_start = self.wds_executor.submit(
                     translate, frame, self.uim, self.dms, self.control, self.nas,

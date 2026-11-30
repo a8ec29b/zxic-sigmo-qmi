@@ -16,7 +16,7 @@
 
 实验 IMS 转发配置中可设置 `"vendor_apn_write": true`，启用通过厂商管理服务管理 APN 的部分 WDS 转译。当前支持创建无认证、PAP、CHAP 和 PAP+CHAP 的启用状态、APN 类型为零的 IPv4、IPv6 和双栈配置；可修改非默认配置的名称、APN 和认证信息，删除非默认的末尾配置。厂商手动默认 APN 映射为 QMI tethered 默认配置，自动选择模式及 embedded 默认配置暂不支持。修改地址族及无法保留 DNS 的配置等请求仍不支持。该路径需要设备厂商管理服务运行，不能作为停用厂商服务后的最终方案。Sigmo 正在直接使用 QMI 端口时，不要并发使用其他直接 QMI 客户端。
 
-实验配置还可设置 `"activate_ims": true`：在唯一 IPv4v6 IMS PDP 明确未激活时，通过设备端厂商 IPC 请求建立，并等待实际运行参数。中国移动测试卡上已验证请求后 Sigmo VoLTE 重新注册，厂商命令也已实测单独释放 IMS CID 并恢复。承载独占归属尚未确认；关闭 WDS 会话目前只停止转发，不释放棒子中的 PDP。
+实验配置可设置 `"activate_ims": true`：在唯一 IPv4v6 IMS PDP 明确未激活时，通过设备端厂商 IPC 请求建立，并等待实际运行参数。再设置 `"release_ims": true` 可在最后一个 WDS 客户端退出时尝试释放本进程请求建立且运行参数仍匹配的承载；桥接重启前已存在的承载不会释放。释放前核对设备默认路由和策略规则；厂商后台仍在运行，本进程发起请求并不证明承载的独占归属。中国移动测试卡上已实测自动建立、释放和 Sigmo VoLTE 重新注册。
 
 需要多次重启时，可在本机终端运行 `pkexec "$PWD/scripts/bridge-supervisor.py" 3-4` 并保持终端打开。管理器以 root 启动本工作区的实验桥，控制接口只允许启动它的用户请求状态和重启：`scripts/bridge-control.py status`、`scripts/bridge-control.py restart`。桥日志位于 `/run/user/<用户ID>/zxic-sigmo-qmi-bridge.log`；在管理器终端按 Ctrl+C 会停止桥并退出。
 

@@ -1,16 +1,51 @@
 """Experimental activation of the firmware's predefined IMS PDP."""
 from pathlib import Path
+import ipaddress
 import subprocess
 import time
 
 from .pdp import active_runtime_contexts, context_activity, context_definitions
 
 
+def shared_default_route(routes, rules, interface, address):
+    """Return whether a default on interface may serve sources other than address."""
+    for line in routes.splitlines():
+        fields = line.split()
+        if not fields or fields[0] != 'default' or 'dev' not in fields:
+            continue
+        if fields[fields.index('dev') + 1] != interface:
+            continue
+        table = fields[fields.index('table') + 1] if 'table' in fields else 'main'
+        if table == 'main':
+            return True
+        matching = []
+        for line in rules.splitlines():
+            if ':' not in line:
+                continue
+            rule = line.split(':', 1)[1].split()
+            if 'lookup' in rule and rule.index('lookup') + 1 < len(rule) and rule[rule.index('lookup') + 1] == table:
+                matching.append(rule)
+        if not matching:
+            return True
+        for rule in matching:
+            if len(rule) != 4 or rule[0] != 'from' or rule[2] != 'lookup':
+                return True
+            try:
+                source = ipaddress.ip_network(rule[1], strict=False)
+            except ValueError:
+                return True
+            if source.num_addresses != 1 or source.network_address != address:
+                return True
+    return False
+
+
 class IMSActivator:
-    def __init__(self, at, serial):
+    def __init__(self, at, serial, release_on_stop=False):
         self.at = at
         self.serial = serial
         self.attempted = False
+        self.release_on_stop = release_on_stop
+        self.created = {}
 
     def acquire(self, cid=None):
         definitions = [item for item in context_definitions(self.at.at('AT+CGDCONT?'))
@@ -23,6 +58,7 @@ class IMSActivator:
         activity = context_activity(self.at.at('AT+CGACT?'))
         if activity.get(definition.cid) is None:
             raise RuntimeError('IMS PDP activity is unknown')
+        accepted = False
         if not activity[definition.cid]:
             if self.attempted:
                 raise RuntimeError('IMS activation already attempted; outcome is not confirmed')
@@ -37,14 +73,50 @@ class IMSActivator:
                 raise RuntimeError(f'IMS activation request failed: {result.returncode}')
             if result.returncode not in (0, 5):
                 raise RuntimeError(f'IMS activation result unknown: {result.returncode}')
+            accepted = result.returncode == 0
         deadline = time.monotonic() + 15
         while True:
             contexts = [(item, context) for item, context in active_runtime_contexts(self.at, 'ims')
                         if item.cid == definition.cid and context.local is not None]
             if contexts:
+                if accepted:
+                    self.created[definition.cid] = self.identity(contexts)
                 print(f'IMS PDP {definition.cid} 运行时地址已就绪。', flush=True)
                 self.attempted = False
                 return contexts
             if time.monotonic() >= deadline:
                 raise RuntimeError('IMS PDP did not become ready')
             time.sleep(1)
+
+    @staticmethod
+    def identity(contexts):
+        return frozenset((item.cid, context.bearer_id, context.apn.casefold(), context.local)
+                         for item, context in contexts if context.local is not None)
+
+    def release(self, cid, interface, address):
+        if not self.release_on_stop or cid not in self.created:
+            return
+        activity = context_activity(self.at.at('AT+CGACT?')).get(cid)
+        if activity is False:
+            self.created.pop(cid)
+            return
+        if activity is None:
+            raise RuntimeError('IMS PDP activity is unknown')
+        contexts = [(item, context) for item, context in active_runtime_contexts(self.at, 'ims')
+                    if item.cid == cid]
+        if not self.created[cid].issubset(self.identity(contexts)):
+            self.created.pop(cid)
+            raise RuntimeError('IMS PDP changed since activation')
+        adb = ['adb', '-s', self.serial, 'shell', 'ip']
+        for family in ('-4', '-6'):
+            routes = subprocess.run(adb + [family, 'route', 'show', 'table', 'all'],
+                                    check=True, capture_output=True, text=True, timeout=5).stdout
+            rules = subprocess.run(adb + [family, 'rule', 'show'],
+                                   check=True, capture_output=True, text=True, timeout=5).stdout
+            if shared_default_route(routes, rules, interface, address):
+                raise RuntimeError('IMS PDP interface carries a shared default route')
+        self.created.pop(cid)
+        self.at.at(f'AT+ZPDPDEACT={cid}', timeout=25)
+        if context_activity(self.at.at('AT+CGACT?')).get(cid) is not False:
+            raise RuntimeError('IMS PDP deactivation was not confirmed')
+        print(f'IMS PDP {cid} 已释放。', flush=True)

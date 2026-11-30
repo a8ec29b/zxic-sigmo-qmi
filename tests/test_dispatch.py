@@ -82,7 +82,10 @@ class DispatcherTest(unittest.TestCase):
             finish.set()
             dispatcher.wds_start.result(timeout=2)
             replies = dispatcher.drain()
-            self.assertEqual([reply[4] for reply in replies], [1, 11, 0])
+            self.assertEqual([reply[4] for reply in replies], [1, 11])
+            dispatcher.wds_start.result(timeout=2)
+            replies = dispatcher.drain()
+            self.assertEqual([reply[4] for reply in replies], [0])
             self.assertEqual(uim.calls, [0x3f])
             self.assertEqual(wds.calls, [('request', 1, 0x20), ('release', 1)])
         finally:

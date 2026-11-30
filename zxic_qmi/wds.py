@@ -11,7 +11,7 @@ from .vendor_apn import qmi_vendor_profiles, vendor_families
 
 
 class WDS:
-    def __init__(self, at, wda=None, relay_factory=None, vendor_profiles=None, vendor_control=None):
+    def __init__(self, at, wda=None, relay_factory=None, vendor_profiles=None, vendor_control=None, activator=None):
         self.at = at
         self.wda = wda
         self.bindings = {}
@@ -19,6 +19,7 @@ class WDS:
         self.relay_factory = relay_factory
         self.vendor_profiles = vendor_profiles
         self.vendor_control = vendor_control
+        self.activator = activator
         self.sessions = {}
         self.next_handle = 1
         self.disconnected = set()
@@ -61,10 +62,19 @@ class WDS:
             raise RuntimeError('vendor default APN changed during query')
         return qmi_id, item
 
-    def release(self, client):
+    def end_session(self, client):
         session = self.sessions.pop(client, None)
         if session:
             session[1].close()
+            cid = session[2].cid
+            if self.activator is not None and not any(other[2].cid == cid for other in self.sessions.values()):
+                self.activator.release(cid, session[1].interface, session[3].ip)
+
+    def release(self, client):
+        try:
+            self.end_session(client)
+        except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as error:
+            logging.warning('cannot release WDS session: %s', error)
         self.bindings.pop(client, None)
         self.families.pop(client, None)
         self.disconnected.discard(client)
@@ -243,8 +253,7 @@ class WDS:
             session = self.sessions.get(client)
             if session is None or struct.unpack('<I', handle)[0] != session[0]:
                 raise Malformed()
-            self.sessions.pop(client)
-            session[1].close()
+            self.end_session(client)
             self.disconnected.discard(client)
             self.runtime_snapshots.pop(client, None)
             return []
