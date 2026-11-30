@@ -117,7 +117,7 @@ class NAS:
                 info[26] = 1
                 struct.pack_into('<H', info, 27, int(fields[2], 16))
             return [(0x19, bytes(info))]
-        if message == 0x43:
+        if message in (0x31, 0x43):
             registration = self.at.at('AT+CEREG?')
             match = re.search(r'(?m)^\s*\+CEREG:\s*(\d+\s*,\s*\d+(?:\s*,[^\r\n]*)?)\s*$', registration)
             if not match:
@@ -136,7 +136,17 @@ class NAS:
             if (not serving[2] or not serving[3] or tac != int(serving[2], 16) or
                     cell != int(serving[3], 16) or not 0 <= earfcn < 262144):
                 raise Unsupported()
-            return [(0x27, struct.pack('<I', earfcn))]
+            if message == 0x43:
+                return [(0x27, struct.pack('<I', earfcn))]
+            # These band and channel pairs have both been observed on this firmware.
+            band = int(fields[8])
+            bands = {3: (122, 1200, 1949), 40: (142, 38650, 39649)}
+            if band not in bands:
+                raise Unsupported()
+            qmi_band, first, last = bands[band]
+            if not first <= earfcn <= last:
+                raise Unsupported()
+            return [(1, struct.pack('<BBHH', 1, 8, qmi_band, earfcn))]
         if message == 0x34:
             response = self.at.at('AT+COPS?')
             match = re.search(r'(?m)^\s*\+COPS:\s*([^\r\n]+)', response)

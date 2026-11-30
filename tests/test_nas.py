@@ -135,6 +135,22 @@ class NASTest(unittest.TestCase):
             with self.assertRaises(Unsupported):
                 NAS(at).request(0x43, {})
 
+    def test_rf_band_uses_matching_lte_cell_and_known_band(self):
+        at = FakeAT('+CEREG: 2,1,"59AC","0057DD89",7\r\nOK', '')
+        at.responses['AT+ZEMSCIQ=1'] = '+ZEMSCIQ: 1,16,5758345,255,22956,"46000",372,1300,3,52,25,255,5,0,0\r\nOK'
+        self.assertEqual(NAS(at).request(0x31, {}), [(1, struct.pack('<BBHH', 1, 8, 122, 1300))])
+        at.responses['AT+ZEMSCIQ=1'] = at.responses['AT+ZEMSCIQ=1'].replace(',1300,3,', ',1300,40,')
+        with self.assertRaises(Unsupported):
+            NAS(at).request(0x31, {})
+        at.responses['AT+ZEMSCIQ=1'] = at.responses['AT+ZEMSCIQ=1'].replace(',1300,40,', ',1300,99,')
+        with self.assertRaises(Unsupported):
+            NAS(at).request(0x31, {})
+        at.responses['AT+ZEMSCIQ=1'] = at.responses['AT+ZEMSCIQ=1'].replace(',1300,99,', ',39148,40,')
+        self.assertEqual(NAS(at).request(0x31, {}), [(1, struct.pack('<BBHH', 1, 8, 142, 39148))])
+        at.responses['AT+CEREG?'] = '+CEREG: 2,1,"59AD","0057DD89",7\r\nOK'
+        with self.assertRaises(Unsupported):
+            NAS(at).request(0x31, {})
+
     def test_unknown_signal_reports_no_radio_measurements(self):
         class NoSignal:
             def at(self, command):
