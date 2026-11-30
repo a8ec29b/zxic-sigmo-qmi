@@ -118,7 +118,10 @@ class WDS:
                     del self.sessions[owner]
                     self.disconnected.discard(owner)
                     self.runtime_snapshots.pop(owner, None)
-            if self.relay_factory is None or client not in self.bindings or client in self.sessions:
+            if self.relay_factory is None or client in self.sessions:
+                raise Unsupported()
+            mux = self.bindings.get(client)
+            if mux is None and (self.wda is None or self.wda.mode() != 0):
                 raise Unsupported()
             if set(tlvs) - {0x14, 0x19, 0x30, 0x31, 0x35}:
                 raise Unsupported()
@@ -132,7 +135,7 @@ class WDS:
             if selected is not None and configured is not None and selected != configured:
                 raise Unsupported()
             family = selected or configured
-            if family is not None and any(self.bindings.get(owner) == self.bindings[client] and session[3].version == family
+            if family is not None and any(self.bindings.get(owner) == mux and session[3].version == family
                    for owner, session in self.sessions.items()):
                 raise Unsupported()
             if tlvs.get(0x30, b'\x01') != b'\x01' or tlvs.get(0x35, b'\x01') != b'\x01':
@@ -156,12 +159,12 @@ class WDS:
                     options['cid'] = profile[0]
                 if family != 6:
                     options['family'] = family
-                context, address = relay.start(self.bindings[client], **options)
+                context, address = relay.start(mux, **options)
             except (OSError, subprocess.SubprocessError, TimeoutError) as error:
                 raise RuntimeError('cannot start IMS relay') from error
             if ((profile is not None and profile[0] != context.cid) or
                     (family is not None and family != address.version) or
-                    any(self.bindings.get(owner) == self.bindings[client] and session[3].version == address.version
+                    any(self.bindings.get(owner) == mux and session[3].version == address.version
                         for owner, session in self.sessions.items())):
                 relay.close()
                 raise Unsupported()

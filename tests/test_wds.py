@@ -277,6 +277,28 @@ class WDSTest(unittest.TestCase):
         self.assertTrue(relays[0].running)
         wds.request(1, 0x21, {1: handle})
 
+    def test_raw_ip_session_does_not_require_mux_binding(self):
+        context, = runtime_contexts('+CGCONTRDP: 2,6,"ims","fe80::1"')
+        class Relay:
+            running = False
+            def start(self, mux, family=None):
+                self.mux = mux
+                self.running = True
+                return context, ipaddress.IPv6Interface('2001:db8::1/64')
+            def close(self):
+                self.running = False
+        with tempfile.TemporaryDirectory() as directory:
+            mode = Path(directory) / 'aggregation'
+            mode.write_text('0')
+            relay = Relay()
+            wds = WDS(AT(), WDA(mode, 4), relay_factory=lambda: relay)
+            handle = dict(wds.request(1, 0x20, {0x14: b'ims', 0x19: b'\x06'}))[1]
+            self.assertIsNone(relay.mux)
+            wds.request(1, 0x21, {1: handle})
+            mode.write_text('5')
+            with self.assertRaises(Unsupported):
+                wds.request(1, 0x20, {0x14: b'ims', 0x19: b'\x06'})
+
     def test_ims_session_requires_live_relay_and_releases_it(self):
         class ActiveAT(AT):
             def at(self, command):

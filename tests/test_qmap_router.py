@@ -48,6 +48,37 @@ class QmapRouterTest(unittest.TestCase):
             router.add(3, local2, second, None, lambda *_: None, error)
 
 
+    def test_raw_ip_dual_stack_shares_data_device(self):
+        data, kernel = socket.socketpair(type=socket.SOCK_DGRAM)
+        first, device1 = socket.socketpair(type=socket.SOCK_DGRAM)
+        second, device2 = socket.socketpair(type=socket.SOCK_DGRAM)
+        for sock in (data, kernel, first, device1, second, device2):
+            self.addCleanup(sock.close)
+            sock.settimeout(1)
+        router = QmapRouter(data.fileno())
+        self.addCleanup(router.close)
+        local4, remote4 = map(ipaddress.ip_address, ('192.0.2.1', '198.51.100.1'))
+        local6, remote6 = map(ipaddress.ip_address, ('2001:db8::1', '2001:db8::2'))
+        router.add(None, local4, first, None, lambda *_: None, lambda *_: None)
+        router.add(None, local6, second, None, lambda *_: None, lambda *_: None)
+        with self.assertRaises(ValueError):
+            router.add(3, local6, second, None, lambda *_: None, lambda *_: None)
+        v4 = bytes.fromhex('450000170001000040110000') + local4.packed + remote4.packed + b'abc'
+        v6 = b'\x60\0\0\0\0\x03\x11\x40' + local6.packed + remote6.packed + b'abc'
+        kernel.send(v4)
+        self.assertEqual(device1.recv(1500), v4)
+        kernel.send(v6)
+        self.assertEqual(device2.recv(1500), v6)
+        incoming4 = bytes.fromhex('450000170001000040110000') + remote4.packed + local4.packed + b'abc'
+        incoming6 = b'\x60\0\0\0\0\x03\x11\x40' + remote6.packed + local6.packed + b'abc'
+        device1.send(incoming4)
+        device2.send(incoming6)
+        self.assertEqual({kernel.recv(1500), kernel.recv(1500)}, {incoming4, incoming6})
+        router.remove(None, 4)
+        first.close()
+        kernel.send(v6)
+        self.assertEqual(device2.recv(1500), v6)
+
     def test_pool_opens_once_and_closes_after_last_session(self):
         data, kernel = socket.socketpair(type=socket.SOCK_DGRAM)
         one, dev1 = socket.socketpair(type=socket.SOCK_DGRAM)

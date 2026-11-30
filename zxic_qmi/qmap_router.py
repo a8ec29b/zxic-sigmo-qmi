@@ -23,8 +23,9 @@ class QmapRouter:
                 raise RuntimeError('QMAP router stopped') from self.error
             if self.stopping.is_set():
                 raise RuntimeError('QMAP router closed')
-            if key in self.channels or any(item[0] is udp for item in self.channels.values()):
-                raise ValueError('QMAP channel already registered')
+            if (key in self.channels or any(item[0] is udp for item in self.channels.values()) or
+                    any((existing[0] is None) != (mux is None) for existing in self.channels)):
+                raise ValueError('QMAP channel already registered or data format conflicts')
             self.channels[key] = (udp, address, on_ack, on_traffic, on_error)
 
     def remove(self, mux, family):
