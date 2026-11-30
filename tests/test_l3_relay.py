@@ -9,6 +9,43 @@ from zxic_qmi.l3_relay import Heartbeat, forward_once, handshake
 
 
 class L3RelayTest(unittest.TestCase):
+    def test_ipv4_forwarding_validates_source_destination_and_length(self):
+        local = ipaddress.IPv4Address('192.0.2.1')
+        remote = ipaddress.IPv4Address('198.51.100.2')
+        data, kernel = socket.socketpair(type=socket.SOCK_DGRAM)
+        udp, device = socket.socketpair(type=socket.SOCK_DGRAM)
+        for sock in (data, kernel, udp, device):
+            self.addCleanup(sock.close)
+        device.settimeout(0.05)
+        def packet(src, dst):
+            return bytes.fromhex('450000170001000040110000') + src.packed + dst.packed + b'abc'
+        outgoing, incoming = packet(local, remote), packet(remote, local)
+        kernel.send(b'\0\x02' + len(outgoing).to_bytes(2, 'big') + outgoing)
+        self.assertEqual(forward_once(data.fileno(), udp, local, 0.1, mux=2), (len(outgoing), 0))
+        self.assertEqual(device.recv(1500), outgoing)
+        device.send(incoming)
+        self.assertEqual(forward_once(data.fileno(), udp, local, 0.1, mux=2), (0, len(incoming)))
+        self.assertEqual(kernel.recv(1500), b'\0\x02' + len(incoming).to_bytes(2, 'big') + incoming)
+        kernel.send(b'\0\x02' + len(incoming).to_bytes(2, 'big') + incoming)
+        self.assertEqual(forward_once(data.fileno(), udp, local, 0.1, mux=2), (0, 0))
+        with self.assertRaises(TimeoutError):
+            device.recv(1500)
+        for invalid in (outgoing[:-1], b'\x44' + outgoing[1:]):
+            kernel.send(b'\0\x02' + len(invalid).to_bytes(2, 'big') + invalid)
+            self.assertEqual(forward_once(data.fileno(), udp, local, 0.1, mux=2), (0, 0))
+            with self.assertRaises(TimeoutError):
+                device.recv(1500)
+
+    def test_ipv4_handshake(self):
+        address = ipaddress.IPv4Address('192.0.2.1')
+        host, device = socket.socketpair(type=socket.SOCK_DGRAM)
+        self.addCleanup(host.close)
+        self.addCleanup(device.close)
+        responder = threading.Thread(target=lambda: device.send(device.recv(100)))
+        responder.start()
+        handshake(host, address, timeout=1)
+        responder.join()
+
     def test_qmap_frames_only_selected_mux(self):
         local = ipaddress.IPv6Address('2001:db8::1')
         remote = ipaddress.IPv6Address('2001:db8::2')

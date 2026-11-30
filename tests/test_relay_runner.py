@@ -43,6 +43,28 @@ class RelayRunnerTest(unittest.TestCase):
                     process.kill()
                     process.wait()
 
+    def test_ipv4_rule_and_relay_arguments(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            commands = root / 'commands'
+            iptables = root / 'iptables'
+            iptables.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$COMMANDS"\n')
+            iptables.chmod(0o755)
+            relay = root / 'relay'
+            relay.write_text('#!/bin/sh\nprintf "relay %s\\n" "$*" >> "$COMMANDS"\nexit 23\n')
+            relay.chmod(0o755)
+            env = dict(os.environ, IPTABLES=str(iptables), COMMANDS=str(commands))
+            result = subprocess.run(['sh', str(RUNNER), str(relay), 'wan2', '192.0.2.1',
+                                     '46001', '192.0.2.2', 'c0000201'], env=env)
+            self.assertEqual(result.returncode, 23)
+            lines = commands.read_text().splitlines()
+            chain = lines[0].split()[1]
+            self.assertEqual(lines, [f'-N {chain}', f'-A {chain} -j DROP',
+                                     f'-I INPUT 1 -i wan2 -d 192.0.2.1 -j {chain}',
+                                     'relay wan2 192.0.2.1 46001 192.0.2.2 c0000201',
+                                     f'-D INPUT -i wan2 -d 192.0.2.1 -j {chain}',
+                                     f'-F {chain}', f'-X {chain}'])
+
     def test_rule_is_removed_when_relay_exits(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

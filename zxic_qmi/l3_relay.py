@@ -1,4 +1,4 @@
-"""Relay an experimental raw-IP bridge to the device's IPv6 UDP tunnel."""
+"""Relay an experimental raw-IP bridge to the device over a UDP tunnel."""
 import argparse
 import ipaddress
 import os
@@ -16,6 +16,18 @@ def matches_ipv6(packet, address, outgoing):
     return packet[offset:offset + 16] == address.packed
 
 
+def matches_ip(packet, address, outgoing):
+    if address.version == 6:
+        return matches_ipv6(packet, address, outgoing)
+    if len(packet) < 20 or len(packet) > 1400 or packet[0] >> 4 != 4:
+        return False
+    header_length = (packet[0] & 15) * 4
+    if header_length < 20 or header_length > len(packet) or int.from_bytes(packet[2:4], 'big') != len(packet):
+        return False
+    offset = 12 if outgoing else 16
+    return packet[offset:offset + 4] == address.packed
+
+
 def forward_once(data_fd, udp, address, timeout=None, on_ack=None, mux=None):
     sent = received = 0
     readable, _, _ = select.select([data_fd, udp], [], [], timeout)
@@ -29,14 +41,14 @@ def forward_once(data_fd, udp, address, timeout=None, on_ack=None, mux=None):
             else:
                 padding = packet[0] & 0x3f
                 packet = packet[4:len(packet) - padding if padding else None]
-        if matches_ipv6(packet, address, True):
+        if matches_ip(packet, address, True):
             udp.send(packet)
             sent = len(packet)
     if udp in readable:
         packet = udp.recv(1500)
         if on_ack and packet == b'ZXIC1' + address.packed:
             on_ack()
-        elif matches_ipv6(packet, address, False):
+        elif matches_ip(packet, address, False):
             received = len(packet)
             if mux is not None:
                 packet = bytes((0, mux)) + len(packet).to_bytes(2, 'big') + packet
@@ -64,7 +76,7 @@ def handshake(udp, address, timeout=5):
                 return
         except ConnectionRefusedError:
             pass
-    raise TimeoutError('device IPv6 relay did not acknowledge')
+    raise TimeoutError('device IP relay did not acknowledge')
 
 
 class Heartbeat:
@@ -79,7 +91,7 @@ class Heartbeat:
     def timeout(self):
         now = self.clock()
         if now - self.last_ack >= 12:
-            raise TimeoutError('device IPv6 relay stopped responding')
+            raise TimeoutError('device IP relay stopped responding')
         if now >= self.next_ping:
             self.udp.send(self.token)
             self.next_ping = now + 3
@@ -88,7 +100,7 @@ class Heartbeat:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--source', required=True, type=ipaddress.IPv6Address)
+    parser.add_argument('--source', required=True, type=ipaddress.ip_address)
     parser.add_argument('--bind', required=True, help='local ECM IPv4 address')
     parser.add_argument('--bind-port', type=int, default=0)
     parser.add_argument('--peer', required=True, help='device ECM IPv4 address')
