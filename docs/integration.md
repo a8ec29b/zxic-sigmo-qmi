@@ -60,6 +60,8 @@ SIM 存储的 QMI Raw Write 通过 `CMGW` 支持已发送和未发送 PDU；接�
 
 当前固件允许在一行中串联多条只读 `CRSM`；EF.DIR 每批最多读取四条记录，设备明确拒绝或响应条数不完整时退回逐条读取。独立 AT 接口实测枚举到一个 USIM 应用，耗时约 0.12 秒；不同固件的串联行为仍需验证。不会缓存跨请求的 EF.DIR 结果。
 
+加载批量读取后，一次 Sigmo 启动中的 EF.PSISMSC 查询在时限内返回卡状态 `6A82`，后续 Wi-Fi Calling 重新注册成功；这只验证了当前卡和该次启动，文件存在时的读取仍未实测。
+
 固件 `zte_ufi` 包含 `ZREFRESHIND` 与 `zrefreshind_auto_act RESTART` 字符串；在独立 USB AT 接口上查询 `AT+ZREFRESHIND=?` 和 `AT+ZREFRESHIND?` 均返回 CME 6003。该名称可能对应厂商内部的通知处理，但尚未观察到实际通知，也不知道其字段或 USB 路由。桥接会记录收到的 `+ZREFRESHIND:` 行，供后续分析；该记录不产生 QMI refresh 事件，也不代表监听功能已实现。
 
 Sigmo 使用的主 USIM PIN1 验证、PUK 解锁、PIN 开关及修改请求现分别转为 `CPIN`、`CLCK` 和 `CPWD`。只接受数字凭据和主配置会话，不自动重试；已用模拟 AT 响应验证命令和部分明确的 CME 错误映射，未对实卡执行 PIN 操作。设备对锁卡时 EF.DIR 的访问、锁卡后的重试次数和固件实际错误码仍需实机确认，不能宣称 PIN 管理已端到端通过。
