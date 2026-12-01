@@ -26,7 +26,7 @@ class IMSActivatorTests(unittest.TestCase):
         self.address = ipaddress.ip_address('2001:db8::1')
 
     def test_inactive_context_is_activated_then_discovered(self):
-        with (patch('zxic_qmi.ims_activate.subprocess.run', return_value=SimpleNamespace(returncode=0)) as run,
+        with (patch('zxic_qmi.ims_activate.subprocess.run', return_value=SimpleNamespace(returncode=0, stdout='ZXIC_ACTIVATE_STATUS:0\r\n')) as run,
               patch('zxic_qmi.ims_activate.active_runtime_contexts', return_value=self.contexts)):
             self.assertEqual(self.activator.acquire(2), self.contexts)
         self.assertEqual(run.call_count, 2)
@@ -41,7 +41,7 @@ class IMSActivatorTests(unittest.TestCase):
         run.assert_not_called()
 
     def test_failed_or_uncertain_request_is_not_repeated(self):
-        with patch('zxic_qmi.ims_activate.subprocess.run', side_effect=[None, SimpleNamespace(returncode=4)]) as run:
+        with patch('zxic_qmi.ims_activate.subprocess.run', side_effect=[None, SimpleNamespace(returncode=0, stdout='ZXIC_ACTIVATE_STATUS:4\r\n')]) as run:
             with self.assertRaisesRegex(RuntimeError, 'request failed'):
                 self.activator.acquire()
             with self.assertRaisesRegex(RuntimeError, 'already attempted'):
@@ -55,12 +55,27 @@ class IMSActivatorTests(unittest.TestCase):
         run.assert_not_called()
 
     def test_timeout_result_still_requires_actual_pdp(self):
-        with (patch('zxic_qmi.ims_activate.subprocess.run', side_effect=[None, SimpleNamespace(returncode=5)]),
+        with (patch('zxic_qmi.ims_activate.subprocess.run', side_effect=[None, SimpleNamespace(returncode=0, stdout='ZXIC_ACTIVATE_STATUS:5\r\n')]),
               patch('zxic_qmi.ims_activate.active_runtime_contexts', return_value=[]),
               patch('zxic_qmi.ims_activate.time.monotonic', side_effect=[0, 16])):
             with self.assertRaisesRegex(RuntimeError, 'did not become ready'):
                 self.activator.acquire()
         self.assertTrue(self.activator.attempted)
+
+    def test_missing_remote_status_is_not_treated_as_success(self):
+        with (patch('zxic_qmi.ims_activate.subprocess.run', side_effect=[None, SimpleNamespace(returncode=0, stdout='')]),
+              patch('zxic_qmi.ims_activate.active_runtime_contexts') as contexts):
+            with self.assertRaisesRegex(RuntimeError, 'result unknown'):
+                self.activator.acquire()
+        self.assertTrue(self.activator.attempted)
+        self.assertEqual(self.activator.created, {})
+        contexts.assert_not_called()
+
+    def test_remote_timeout_does_not_claim_created_pdp(self):
+        with (patch('zxic_qmi.ims_activate.subprocess.run', side_effect=[None, SimpleNamespace(returncode=0, stdout='ZXIC_ACTIVATE_STATUS:5\r\n')]),
+              patch('zxic_qmi.ims_activate.active_runtime_contexts', return_value=self.contexts)):
+            self.assertEqual(self.activator.acquire(), self.contexts)
+        self.assertEqual(self.activator.created, {})
 
     def test_release_requires_matching_created_context_and_nondefault_interface(self):
         activator = IMSActivator(self.at, 'device', release_on_stop=True)

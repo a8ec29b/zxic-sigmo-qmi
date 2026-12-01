@@ -1,6 +1,7 @@
 """Experimental activation of the firmware's predefined IMS PDP."""
 from pathlib import Path
 import ipaddress
+import re
 import subprocess
 import time
 
@@ -66,14 +67,19 @@ class IMSActivator:
             print(f'IMS PDP {definition.cid} 未激活，正在请求厂商建立。', flush=True)
             subprocess.run([str(deploy), self.serial], check=True, timeout=30, stdout=subprocess.DEVNULL)
             self.attempted = True
-            result = subprocess.run(['adb', '-s', self.serial, 'shell', '/tmp/zxic-ims-activate'],
-                                    timeout=25, stdout=subprocess.DEVNULL)
-            print(f'IMS PDP {definition.cid} 激活 IPC 结果: {result.returncode}。', flush=True)
-            if result.returncode in (2, 3, 4):
-                raise RuntimeError(f'IMS activation request failed: {result.returncode}')
-            if result.returncode not in (0, 5):
-                raise RuntimeError(f'IMS activation result unknown: {result.returncode}')
-            accepted = result.returncode == 0
+            result = subprocess.run(['adb', '-s', self.serial, 'shell',
+                                     '/tmp/zxic-ims-activate; status=$?; echo; echo ZXIC_ACTIVATE_STATUS:$status'],
+                                    timeout=25, capture_output=True, text=True)
+            match = re.search(r'(?m)^ZXIC_ACTIVATE_STATUS:(\d+)\s*$', result.stdout)
+            if result.returncode != 0 or not match:
+                raise RuntimeError('IMS activation result unknown')
+            status = int(match.group(1))
+            print(f'IMS PDP {definition.cid} 激活 IPC 结果: {status}。', flush=True)
+            if status in (2, 3, 4):
+                raise RuntimeError(f'IMS activation request failed: {status}')
+            if status not in (0, 5):
+                raise RuntimeError(f'IMS activation result unknown: {status}')
+            accepted = status == 0
         deadline = time.monotonic() + 15
         while True:
             contexts = [(item, context) for item, context in active_runtime_contexts(self.at, 'ims')
