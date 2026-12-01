@@ -118,7 +118,7 @@ Sigmo 曾反复将 ICCID 显示为空后恢复。耗时诊断中，后台通知�
 
 信号来源调查中，固件 `zte_ufi` 含 `ZEMSCIQ=1` 和 `ZEPCG=31,1,0` 查询及小区 RSRQ、SINR 的处理字符串；当前未驻网时，前者返回 CME 6010，后者返回 `+ZEPCG: 31,1,1,0`，无法据此确认有效测量或字段单位。`CESQ` 返回 CME 6010，`ZCSQ?`、`ZSINR?`、`ZRSSI?` 返回 CME 6003。需要在可驻网时进一步核对，不把无效值报告为有效信号。
 
-当前固件的 `^SYSCONFIG?` 返回 `2,12,0,2`，测试查询 `^SYSCONFIG=?` 只返回 OK。对厂商程序表的只读分析显示 `Only_GSM`、`Only_WCDMA`、`Only_TD`、`Only_LTE` 分别使用模式值 13、14、15、17；模式 2 的获取顺序由另一项配置提供。设备当前厂商配置 `net_select=NETWORK_auto`、`auto_acqorder=12`，其网页将该配置显示为自动，并提供仅 3G（WCDMA）和仅 4G（LTE）选项。基于此及已核对的频段能力，桥接对观察到的模式 2、获取顺序 12 报告 UMTS 与 LTE，对其他自动获取顺序不推断；单制式模式 14、17 分别映射 UMTS 和 LTE。Sigmo MCP 已实机读到当前 UMTS + LTE，设备继续在联通 LTE 漫游。自动模式包含两种制式是结合厂商界面和硬件能力的解释，未实测 3G 驻网；制式写入尚未适配，不能据 Sigmo 列出的组合断言写入可用，也未验证厂商后台是否会覆盖设置。
+当前固件的 `^SYSCONFIG?` 返回 `2,12,0,2`，测试查询 `^SYSCONFIG=?` 只返回 OK。对厂商程序表的只读分析显示 `Only_GSM`、`Only_WCDMA`、`Only_TD`、`Only_LTE` 分别使用模式值 13、14、15、17；模式 2 的获取顺序由另一项配置提供。设备当前厂商配置 `net_select=NETWORK_auto`、`auto_acqorder=12`，其网页将该配置显示为自动，并提供仅 3G（WCDMA）和仅 4G（LTE）选项。基于此及已核对的频段能力，桥接对观察到的模式 2、获取顺序 12 报告 UMTS 与 LTE，对其他自动获取顺序不推断；单制式模式 14、17 分别映射 UMTS 和 LTE。Sigmo MCP 已实机读到当前 UMTS + LTE，设备继续在联通 LTE 漫游。自动模式包含两种制式是结合厂商界面和硬件能力的解释，未实测 3G 驻网；实验性制式写入现在将 QMI 的自动、仅 UMTS 和仅 LTE 永久偏好转为厂商 `SET_BEARER_PREFERENCE`，并核对厂商保存值和 AT 读回；该路径使用已启用的厂商管理通道，在后台执行，其他偏好及混合变更返回不支持。厂商接口或 AT 校验超时时结果可能已经改变，应重新读取实际状态。写入只经模拟测试，当前 Sigmo MCP 没有制式写入工具，尚未实机验证切换、重启持久性及厂商覆盖行为。
 
 2026-11-30 中国移动卡驻网 LTE 后，经独立 USB AT 接口连续读取到 `CSQ: 152,99,17`、`CESQ: 99,99,255,255,26,52`、`ZEMSCIQ` 对应字段 52 和 26，以及 `ZEPCG` 的 10；厂商 NV 近同时报告 `lte_rsrp=-89`、`detail_cell_rssi=52`、`detail_cell_rsrq=27`、`detail_cell_sinr=10`。其中 `ZEMSCIQ` 的字段与 `CESQ` 的 RSRP/RSRQ 编码一致，尽管厂商缓存将前者命名为 RSSI；`CSQ` 第一项也恰为 100 加 RSRP 编码。采样并非原子操作，不能由此推断未知 RSSI 或 SINR 单位。当前 wwan-go 把 QMI LTE 聚合中的四项都视为已知值，因此不能用缺省值伪造 RSSI。
 

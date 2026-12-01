@@ -75,7 +75,8 @@ def main():
                                              router_pool=router_pool, resources=relay_resources, activator=activator)
         wds = WDS(at, wda, relay_factory, vendor_profiles, vendor_control, activator)
         control = Control(cat, wms, voice, wds, wda, uim, nas)
-        scan = NetworkScan(args.device)
+        mode_control = (serial, config['peer']) if vendor_control is not None else None
+        scan = NetworkScan(args.device, mode_control)
         dispatcher = Dispatcher(uim, dms, control, nas, cat=cat, wms=wms, scan=scan, voice=voice, wds=wds, wda=wda)
         try:
             with open(args.bridge, 'r+b', buffering=0) as bridge:

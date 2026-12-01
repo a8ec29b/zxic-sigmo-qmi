@@ -1,10 +1,10 @@
 import struct
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from test_uim import decode_response, request
 from zxic_qmi.dispatch import Dispatcher
-from zxic_qmi.network_scan import NetworkScan, attach_command, registration_command, scan_tlvs
+from zxic_qmi.network_scan import NetworkScan, apply_mode, attach_command, mode_selection, registration_command, scan_tlvs
 from zxic_qmi.qmux import Request
 from zxic_qmi.uim import Malformed, Unsupported
 
@@ -15,6 +15,61 @@ def nas_scan(client=1):
 
 
 class NetworkScanTest(unittest.TestCase):
+    def test_mode_preferences_require_known_permanent_values(self):
+        for bits, target in ((8, 'Only_WCDMA'), (16, 'Only_LTE'), (24, 'NETWORK_auto')):
+            self.assertEqual(mode_selection({0x11: struct.pack('<H', bits), 0x17: b'\1'}), (target, bits))
+        for request in ({0x11: b'\x08\0', 0x17: b'\0'},
+                        {0x11: b'\x08\0', 0x16: b'\0'}, {0x11: b'\x04\0'}):
+            with self.subTest(request=request), self.assertRaises(Unsupported):
+                mode_selection(request)
+        with self.assertRaises(Malformed):
+            mode_selection({0x11: b'\x08'})
+
+    def test_mode_uses_vendor_save_and_checks_baseband_readback(self):
+        at = MagicMock()
+        at.__enter__.return_value = at
+        control = MagicMock()
+        control.request.side_effect = [{'net_select': 'NETWORK_auto'}, {'result': 'success'},
+                                       {'net_select': 'Only_LTE'}]
+        with patch('zxic_qmi.usb_at.USBAT', return_value=at), \
+                patch('zxic_qmi.bands.capabilities', return_value=(1 << 22, 1)), \
+                patch('zxic_qmi.nas._system_configuration', return_value=(17, 12, 255)), \
+                patch('zxic_qmi.vendor_apn_control.VendorAPNControl', return_value=control):
+            apply_mode('3-4', 'serial', '192.0.2.1', 'Only_LTE', 16)
+        self.assertEqual(control.request.call_args_list[1].args[0],
+                         {'goformId': 'SET_BEARER_PREFERENCE', 'BearerPreference': 'Only_LTE'})
+        self.assertEqual(control.request.call_args_list[1].kwargs, {'post': True})
+
+    def test_mode_refuses_unsupported_radio_before_vendor_write(self):
+        at = MagicMock()
+        at.__enter__.return_value = at
+        with patch('zxic_qmi.usb_at.USBAT', return_value=at), \
+                patch('zxic_qmi.bands.capabilities', return_value=(0, 1)), \
+                patch('zxic_qmi.vendor_apn_control.VendorAPNControl') as vendor:
+            with self.assertRaises(Unsupported):
+                apply_mode('3-4', 'serial', '192.0.2.1', 'Only_WCDMA', 8)
+            vendor.assert_not_called()
+
+    def test_mode_reports_failure_when_vendor_did_not_save(self):
+        at = MagicMock()
+        at.__enter__.return_value = at
+        control = MagicMock()
+        control.request.side_effect = [{'net_select': 'NETWORK_auto'}, {'result': 'success'},
+                                       {'net_select': 'NETWORK_auto'}]
+        with patch('zxic_qmi.usb_at.USBAT', return_value=at), \
+                patch('zxic_qmi.bands.capabilities', return_value=(1 << 22, 1)), \
+                patch('zxic_qmi.vendor_apn_control.VendorAPNControl', return_value=control):
+            with self.assertRaisesRegex(RuntimeError, 'not saved'):
+                apply_mode('3-4', 'serial', '192.0.2.1', 'Only_LTE', 16)
+
+    def test_mode_worker_runs_asynchronously(self):
+        req = Request(3, 1, 9, 0x33, {0x11: b'\x10\0', 0x17: b'\1'})
+        with patch('zxic_qmi.network_scan.pathlib.Path.read_text', return_value='0581'), \
+                patch('zxic_qmi.network_scan.subprocess.Popen') as launch:
+            worker = NetworkScan('3-4', ('serial', '192.0.2.1'))
+            worker.start(req)
+            self.assertEqual(launch.call_args.args[0][-4:], ['MODE:Only_LTE', '16', 'serial', '192.0.2.1'])
+
     def test_packet_attach_and_detach_commands(self):
         self.assertEqual(attach_command({0x10: b'\x01'}), 'AT+CGATT=1')
         self.assertEqual(attach_command({0x10: b'\x02'}), 'AT+CGATT=0')

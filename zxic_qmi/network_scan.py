@@ -6,6 +6,7 @@ import re
 import struct
 import subprocess
 import sys
+import time
 
 from .uim import Malformed, Unsupported, _one
 
@@ -60,6 +61,58 @@ def registration_command(message, tlvs):
     return command
 
 
+def mode_selection(tlvs):
+    if set(tlvs) - {0x11, 0x17} or 0x11 not in tlvs:
+        raise Unsupported()
+    value = tlvs[0x11]
+    if len(value) != 2:
+        raise Malformed()
+    if 0x17 in tlvs:
+        duration = _one(tlvs[0x17])
+        if duration != 1:
+            raise Unsupported()
+    preference = int.from_bytes(value, 'little')
+    mode = {8: 'Only_WCDMA', 16: 'Only_LTE', 24: 'NETWORK_auto'}.get(preference)
+    if mode is None:
+        raise Unsupported()
+    return mode, preference
+
+
+def apply_mode(device, serial, peer, mode, preference):
+    from .bands import capabilities
+    from .nas import _system_configuration
+    from .usb_at import USBAT
+    from .vendor_apn_control import VendorAPNControl
+
+    at = USBAT(device)
+    at.port = 5
+    with at:
+        legacy, lte = capabilities(at)
+        supported = (8 if legacy & (1 << 22) else 0) | (16 if lte else 0)
+        if preference & supported != preference:
+            raise Unsupported()
+        control = VendorAPNControl(serial, peer)
+        control.login()
+        state = control.request({'cmd': 'net_select'})
+        if state.get('net_select') != mode:
+            result = control.request({'goformId': 'SET_BEARER_PREFERENCE',
+                                      'BearerPreference': mode}, post=True)
+            if result.get('result') != 'success':
+                raise RuntimeError('vendor network mode selection failed')
+        if control.request({'cmd': 'net_select'}).get('net_select') != mode:
+            raise RuntimeError('vendor network mode was not saved')
+        deadline = time.monotonic() + 8
+        while True:
+            current, order, _roaming = _system_configuration(at)
+            if ((mode == 'NETWORK_auto' and (current, order) == (2, 12)) or
+                    (mode == 'Only_WCDMA' and current == 14) or
+                    (mode == 'Only_LTE' and current == 17)):
+                break
+            if time.monotonic() >= deadline:
+                raise RuntimeError('baseband network mode does not match vendor setting')
+            time.sleep(0.5)
+
+
 def attach_command(tlvs):
     if set(tlvs) != {0x10}:
         raise Malformed()
@@ -110,8 +163,9 @@ def scan_tlvs(response):
 
 
 class NetworkScan:
-    def __init__(self, device):
+    def __init__(self, device, mode_control=None):
         self.device = device
+        self.mode_control = mode_control
         self.process = None
         self.request = None
 
@@ -124,11 +178,19 @@ class NetworkScan:
             command, timeout = 'AT+COPS=?', '170'
         elif request.message == 0x23:
             command, timeout = attach_command(request.tlvs), '25'
+        elif request.message == 0x33 and 0x11 in request.tlvs:
+            if self.mode_control is None:
+                raise Unsupported()
+            mode, preference = mode_selection(request.tlvs)
+            command, timeout = 'MODE:' + mode, str(preference)
         else:
             command, timeout = registration_command(request.message, request.tlvs), '25'
         if self.process is not None:
             raise RuntimeError('network operation already in progress')
-        self.process = subprocess.Popen([sys.executable, '-m', 'zxic_qmi.network_scan', self.device, command, timeout],
+        arguments = [sys.executable, '-m', 'zxic_qmi.network_scan', self.device, command, timeout]
+        if command.startswith('MODE:'):
+            arguments.extend(self.mode_control)
+        self.process = subprocess.Popen(arguments,
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.request = request
 
@@ -157,8 +219,11 @@ class NetworkScan:
 if __name__ == '__main__':
     from .usb_at import USBAT
 
-    at = USBAT(sys.argv[1])
-    at.port = 5
     command, timeout = (sys.argv[2], int(sys.argv[3])) if len(sys.argv) > 2 else ('AT+COPS=?', 170)
-    with at:
-        print(at.at(command, timeout=timeout), flush=True)
+    if command.startswith('MODE:'):
+        apply_mode(sys.argv[1], sys.argv[4], sys.argv[5], command[5:], timeout)
+    else:
+        at = USBAT(sys.argv[1])
+        at.port = 5
+        with at:
+            print(at.at(command, timeout=timeout), flush=True)
