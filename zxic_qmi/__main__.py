@@ -62,9 +62,11 @@ def main():
         vendor_profiles = None
         vendor_control = None
         activator = None
+        band_write = False
         if args.experimental_ims_relay:
             config = json.loads(args.experimental_ims_relay.read_text())
             serial = (at.path / 'serial').read_text().strip()
+            band_write = config.get('vendor_band_write') is True
             router_pool = QmapRouterPool()
             relay_resources = RelayResources(config['port'])
             activator = IMSActivator(at, serial, config.get('release_ims') is True) if config.get('activate_ims') is True else None
@@ -76,7 +78,7 @@ def main():
         wds = WDS(at, wda, relay_factory, vendor_profiles, vendor_control, activator)
         control = Control(cat, wms, voice, wds, wda, uim, nas)
         mode_control = (serial, config['peer']) if vendor_control is not None else None
-        scan = NetworkScan(args.device, mode_control)
+        scan = NetworkScan(args.device, mode_control, band_write)
         dispatcher = Dispatcher(uim, dms, control, nas, cat=cat, wms=wms, scan=scan, voice=voice, wds=wds, wda=wda)
         try:
             with open(args.bridge, 'r+b', buffering=0) as bridge:

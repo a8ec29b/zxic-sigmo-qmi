@@ -70,6 +70,17 @@ class NetworkScanTest(unittest.TestCase):
             worker.start(req)
             self.assertEqual(launch.call_args.args[0][-4:], ['MODE:Only_LTE', '16', 'serial', '192.0.2.1'])
 
+    def test_band_write_requires_explicit_experimental_enable(self):
+        req = Request(3, 1, 9, 0x33, {0x12: bytes(8), 0x24: (1).to_bytes(32, 'little'), 0x17: b'\1'})
+        with patch('zxic_qmi.network_scan.pathlib.Path.read_text', return_value='0581'), \
+                patch('zxic_qmi.network_scan.subprocess.Popen') as launch:
+            with self.assertRaises(Unsupported):
+                NetworkScan('3-4').start(req)
+            worker = NetworkScan('3-4', band_write=True)
+            worker.start(req)
+            self.assertTrue(launch.call_args.args[0][-2].startswith('BANDS:'))
+            self.assertEqual(worker.request, req)
+
     def test_packet_attach_and_detach_commands(self):
         self.assertEqual(attach_command({0x10: b'\x01'}), 'AT+CGATT=1')
         self.assertEqual(attach_command({0x10: b'\x02'}), 'AT+CGATT=0')

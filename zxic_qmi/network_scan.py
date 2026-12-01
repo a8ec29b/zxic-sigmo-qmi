@@ -1,5 +1,7 @@
 """Run network operations on the modem's second AT interface."""
 import csv
+import json
+import signal
 import logging
 import pathlib
 import re
@@ -163,9 +165,10 @@ def scan_tlvs(response):
 
 
 class NetworkScan:
-    def __init__(self, device, mode_control=None):
+    def __init__(self, device, mode_control=None, band_write=False):
         self.device = device
         self.mode_control = mode_control
+        self.band_write = band_write
         self.process = None
         self.request = None
 
@@ -178,6 +181,13 @@ class NetworkScan:
             command, timeout = 'AT+COPS=?', '170'
         elif request.message == 0x23:
             command, timeout = attach_command(request.tlvs), '25'
+        elif request.message == 0x33 and any(tag in request.tlvs for tag in (0x12, 0x15, 0x24)):
+            if not self.band_write:
+                raise Unsupported()
+            from .bands import parse_selection
+            parse_selection(request.tlvs)
+            command = 'BANDS:' + json.dumps({str(tag): value.hex() for tag, value in request.tlvs.items()})
+            timeout = '0'
         elif request.message == 0x33 and 0x11 in request.tlvs:
             if self.mode_control is None:
                 raise Unsupported()
@@ -220,7 +230,19 @@ if __name__ == '__main__':
     from .usb_at import USBAT
 
     command, timeout = (sys.argv[2], int(sys.argv[3])) if len(sys.argv) > 2 else ('AT+COPS=?', 170)
-    if command.startswith('MODE:'):
+    if command.startswith('BANDS:'):
+        from .bands import set_selection
+
+        def terminate(_signum, _frame):
+            raise SystemExit('band selection interrupted')
+
+        signal.signal(signal.SIGTERM, terminate)
+        tlvs = {int(tag): bytes.fromhex(value) for tag, value in json.loads(command[6:]).items()}
+        at = USBAT(sys.argv[1])
+        at.port = 5
+        with at:
+            set_selection(at, tlvs)
+    elif command.startswith('MODE:'):
         apply_mode(sys.argv[1], sys.argv[4], sys.argv[5], command[5:], timeout)
     else:
         at = USBAT(sys.argv[1])

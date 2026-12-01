@@ -1,7 +1,7 @@
 import struct
 import unittest
 
-from zxic_qmi.bands import qmi_capabilities, qmi_preference, selection_masks
+from zxic_qmi.bands import qmi_capabilities, qmi_preference, selection_masks, set_selection
 from zxic_qmi.dms import DMS
 from zxic_qmi.nas import NAS
 from zxic_qmi.uim import Malformed, Unsupported
@@ -68,6 +68,87 @@ class BandTest(unittest.TestCase):
                 selection_masks(at, tlvs)
         with self.assertRaises(Malformed):
             selection_masks(at, {0x12: bytes(8), 0x24: bytes(31)})
+
+    def test_band_write_restores_radio_and_preserves_raw_bits(self):
+        class WritableAT(BandAT):
+            def __init__(self):
+                super().__init__()
+                self.commands = []
+            def at(self, command):
+                self.commands.append(command)
+                if command == 'AT+CFUN?':
+                    return '+CFUN: 1\r\nOK'
+                if command.startswith('AT+CFUN='):
+                    return 'OK'
+                if command.startswith(('AT+ZLTEBAND=', 'AT+ZFDDBAND=')):
+                    name, value = command[3:].split('=', 1)
+                    self.values[name] = value
+                    return 'OK'
+                return super().at(command)
+        at = WritableAT()
+        tlvs = {0x12: bytes(8), 0x24: (1 << 2).to_bytes(32, 'little'), 0x17: b'\1'}
+        expected = selection_masks(at, tlvs)
+        at.commands.clear()
+        set_selection(at, tlvs)
+        self.assertEqual(at.values['ZFDDBAND'], ','.join(map(str, expected[0])))
+        self.assertEqual(at.values['ZLTEBAND'], ','.join(map(str, expected[1])))
+        self.assertIn('AT+CFUN=0', at.commands)
+        self.assertEqual(at.commands[-1], 'AT+CFUN=1')
+
+    def test_band_write_failure_rolls_back_attempted_masks_and_radio(self):
+        class FailingAT(BandAT):
+            def __init__(self):
+                super().__init__()
+                self.commands = []
+                self.failed = False
+            def at(self, command):
+                self.commands.append(command)
+                if command == 'AT+CFUN?':
+                    return '+CFUN: 1\r\nOK'
+                if command.startswith('AT+CFUN='):
+                    return 'OK'
+                if command.startswith(('AT+ZLTEBAND=', 'AT+ZFDDBAND=')):
+                    name, value = command[3:].split('=', 1)
+                    self.values[name] = value
+                    if name == 'ZFDDBAND' and not self.failed:
+                        self.failed = True
+                        raise ATCommandError('write outcome uncertain')
+                    return 'OK'
+                return super().at(command)
+        at = FailingAT()
+        original = at.values.copy()
+        tlvs = {0x12: bytes(8), 0x24: (1 << 2).to_bytes(32, 'little'), 0x17: b'\1'}
+        with self.assertRaises(ATCommandError):
+            set_selection(at, tlvs)
+        self.assertEqual(at.values, original)
+        self.assertEqual(at.commands[-1], 'AT+CFUN=1')
+
+    def test_interrupted_band_write_restores_original_mask_and_radio(self):
+        class InterruptedAT(BandAT):
+            def __init__(self):
+                super().__init__()
+                self.commands = []
+                self.interrupted = False
+            def at(self, command):
+                self.commands.append(command)
+                if command == 'AT+CFUN?':
+                    return '+CFUN: 1\r\nOK'
+                if command.startswith('AT+CFUN='):
+                    return 'OK'
+                if command.startswith('AT+ZLTEBAND='):
+                    self.values['ZLTEBAND'] = command.split('=', 1)[1]
+                    if not self.interrupted:
+                        self.interrupted = True
+                        raise SystemExit('interrupted')
+                    return 'OK'
+                return super().at(command)
+        at = InterruptedAT()
+        original = at.values.copy()
+        tlvs = {0x12: bytes(8), 0x24: (1 << 2).to_bytes(32, 'little'), 0x17: b'\1'}
+        with self.assertRaises(SystemExit):
+            set_selection(at, tlvs)
+        self.assertEqual(at.values, original)
+        self.assertEqual(at.commands[-1], 'AT+CFUN=1')
 
     def test_qmi_queries_include_band_fields(self):
         at = BandAT()
