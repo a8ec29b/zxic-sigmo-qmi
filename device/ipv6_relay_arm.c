@@ -17,6 +17,17 @@ static long call(long nr, long a, long b, long c, long d, long e, long f) {
     return r0;
 }
 __attribute__((noreturn)) static void finish(int code) { call(1, code, 0, 0, 0, 0, 0); __builtin_unreachable(); }
+static void report_send_error(long result, long expected) {
+    char message[] = "packet send result=            expected=            \n";
+    unsigned long values[2] = {(unsigned long)(result < 0 ? -result : result), (unsigned long)expected};
+    int offsets[2] = {19, 39};
+    for (int i = 0; i < 2; i++) {
+        int pos = offsets[i] + 10;
+        do { message[pos--] = '0' + values[i] % 10; values[i] /= 10; } while (values[i]);
+        if (i == 0 && result < 0) message[pos] = '-';
+    }
+    call(4, 2, (long)message, sizeof(message) - 1, 0, 0, 0);
+}
 static unsigned long monotonic_seconds(void) {
     struct timespec now;
     if (call(263, 1, (long)&now, 0, 0, 0, 0) < 0) finish(8);
@@ -103,7 +114,11 @@ __attribute__((used, noreturn)) static void run(unsigned long *stack) {
                 equal(buf + 5, ims_ip, address_size) && equal(peer.port, last_peer.port, 2)) finish(0);
             if (!ready || !equal(peer.port, last_peer.port, 2) ||
                 !packet_matches(buf, n, ims_ip, address_size, 1)) continue;
-            if (call(290, packet, (long)buf, n, 0, (long)&link, sizeof(link)) != n) finish(6);
+            long sent = call(290, packet, (long)buf, n, 0, (long)&link, sizeof(link));
+            if (sent != n) {
+                report_send_error(sent, n);
+                finish(6);
+            }
         }
         if (fds[1].revents & 1) {
             size = sizeof(incoming); long n = call(292, packet, (long)buf, sizeof(buf), 0, (long)&incoming, (long)&size);
