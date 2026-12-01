@@ -176,6 +176,32 @@ class NASTest(unittest.TestCase):
                 at.responses['AT+CSQ'] = f'+CSQ: {strength},99\r\nOK'
                 self.assertEqual(dict(NAS(at).request(0x4F, {}))[0x12], struct.pack('<b', expected))
 
+    def test_registered_lte_signal_uses_cesq_and_unavailable_placeholders(self):
+        at = FakeAT('+CEREG: 2,5,"5908","08057704",7\r\nOK', '', '+COPS: 1,2,"46001",7\r\nOK')
+        at.responses['AT+CSQ'] = '+CSQ: 142,99,17\r\nOK'
+        at.responses['AT+CESQ'] = '+CESQ: 99,99,255,255,24,42\r\nOK'
+        nas = NAS(at)
+        expected = struct.pack('<bbhh', -128, -8, -99, -32768)
+        self.assertEqual(dict(nas.request(0x4F, {}))[0x14], expected)
+        nas.register_events(1, {0x19: b'\1'})
+        frame, = nas.poll_events(0)
+        self.assertEqual(frame[13:], struct.pack('<BH', 0x14, len(expected)) + expected)
+        at.responses['AT+CSQ'] = '+CSQ: 15,99\r\nOK'
+        self.assertEqual(dict(nas.request(0x4F, {}))[0x14], expected)
+
+    def test_lte_signal_requires_registration_and_valid_rsrp(self):
+        at = FakeAT('+CEREG: 2,5,"5908","08057704",7\r\nOK', '')
+        at.responses['AT+CSQ'] = '+CSQ: 142,99,17\r\nOK'
+        for code, expected in ((0, -140), (1, -140), (42, -99), (97, -44)):
+            at.responses['AT+CESQ'] = f'+CESQ: 99,99,255,255,24,{code}\r\nOK'
+            self.assertEqual(struct.unpack('<bbhh', dict(NAS(at).request(0x4F, {}))[0x14])[2], expected)
+        at.responses['AT+CESQ'] = '+CESQ: 99,99,255,255,255,255\r\nOK'
+        self.assertEqual(NAS(at).request(0x4F, {}), [])
+        at.responses['AT+CESQ'] = '+CESQ: 99,99,255,255,255,42\r\nOK'
+        self.assertEqual(struct.unpack('<bbhh', dict(NAS(at).request(0x4F, {}))[0x14])[1], -128)
+        at.responses['AT+CEREG?'] = '+CEREG: 2,2\r\nOK'
+        self.assertEqual(NAS(at).request(0x4F, {}), [])
+
     def test_standard_csq_is_not_reported_as_gsm_on_lte_or_unknown_rat(self):
         for cops in ('+COPS: 0,2,"53001",7\r\nOK', '+COPS: 0\r\nOK'):
             at = FakeAT('', '', cops)

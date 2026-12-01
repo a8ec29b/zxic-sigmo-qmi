@@ -25,6 +25,27 @@ def _system_configuration(at):
     return int(match.group(1)), int(match.group(2)), 0xff if match.group(3) == '1' else 0x01
 
 
+def _lte_signal(at):
+    try:
+        registration = _registration(at.at('AT+CEREG?'), 'CEREG')
+        if len(registration) < 5 or registration[1].strip() not in ('1', '5') or registration[4].strip() != '7':
+            return []
+        response = at.at('AT+CESQ')
+    except RuntimeError:
+        return []
+    match = re.search(r'(?m)^\s*\+CESQ:\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*$', response)
+    if not match:
+        return []
+    rsrq, rsrp = map(int, match.group(5, 6))
+    if rsrp > 97:
+        return []
+    # QMI's LTE aggregate requires every field. These out-of-range values
+    # indicate measurements unavailable from this device, not real readings.
+    rsrq_db = (rsrq - 40) // 2 if rsrq <= 34 else -128
+    rsrp_dbm = -140 if rsrp == 0 else rsrp - 141
+    return [(0x14, struct.pack('<bbhh', -128, rsrq_db, rsrp_dbm, -32768))]
+
+
 class NAS:
     def __init__(self, at):
         self.at = at
@@ -195,6 +216,8 @@ class NAS:
             if not match:
                 raise RuntimeError('missing signal response')
             strength = int(match.group(1))
+            if 100 <= strength <= 197:
+                return _lte_signal(self.at)
             if 0 <= strength <= 31:
                 try:
                     operator = self.at.at('AT+COPS?')
@@ -205,6 +228,8 @@ class NAS:
                     fields = next(csv.reader([match.group(1)], skipinitialspace=True))
                     if len(fields) > 3 and fields[3].strip() in ('0', '1', '3'):
                         return [(0x12, struct.pack('<b', -113 + 2 * strength))]
+                    if len(fields) > 3 and fields[3].strip() == '7':
+                        return _lte_signal(self.at)
             # The LTE and WCDMA aggregates require measurements CSQ lacks.
             return []
         if message != 0x24:
