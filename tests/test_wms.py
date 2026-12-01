@@ -167,6 +167,43 @@ class WMSTest(unittest.TestCase):
         self.assertEqual(self.at.commands[-1], 'AT+CNMI=1,1,0,0,0')
         self.assertIn(5, Control(wms=self.wms).clients)
 
+    def test_failed_cnmi_restore_keeps_client_for_retry(self):
+        def ctl(message, value):
+            payload = struct.pack('<BH', 1, len(value)) + value
+            body = struct.pack('<BBHH', 0, 9, message, len(payload)) + payload
+            return struct.pack('<BHBBB', 1, len(body) + 5, 0, 0, 0) + body
+
+        def ctl_values(frame):
+            data, result = frame[12:], {}
+            while data:
+                tag, size = struct.unpack_from('<BH', data)
+                result[tag], data = data[3:3 + size], data[3 + size:]
+            return result
+
+        control = Control(wms=self.wms)
+        client = ctl_values(translate(ctl(0x22, b'\x05'), None, control=control))[1]
+        self.send(1, [(0x10, b'\x01')])
+        original = self.at._at
+        failed = False
+
+        def restore_once(command):
+            nonlocal failed
+            if command == 'AT+CNMI=1,1,0,0,0' and not failed:
+                failed = True
+                raise RuntimeError('CNMI restore failed')
+            return original(command)
+
+        self.at._at = restore_once
+        release = ctl(0x23, client)
+        with self.assertLogs(level='WARNING'):
+            self.assertEqual(ctl_values(translate(release, None, control=control))[2], struct.pack('<HH', 1, 3))
+        self.assertIn(1, control.clients[5])
+        self.assertIn(1, self.wms.clients)
+        self.assertEqual(ctl_values(translate(release, None, control=control))[1], client)
+        self.assertNotIn(1, control.clients[5])
+        self.assertFalse(self.wms.clients)
+        self.assertEqual(self.at.commands[-1], 'AT+CNMI=1,1,0,0,0')
+
     def test_shutdown_after_usb_monitor_failure_skips_cnmi_restore(self):
         self.send(1, [(0x10, b'\x01')])
         self.at.commands.clear()

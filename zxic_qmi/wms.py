@@ -82,11 +82,11 @@ class WMS:
     def release(self, client):
         if client not in self.clients:
             return
-        self.clients.remove(client)
-        if not self.clients:
+        if len(self.clients) == 1:
             with self.at.lock:
                 self.at._at('AT+CNMI=' + self.original_cnmi)
             self.original_cnmi = None
+        self.clients.remove(client)
 
     def shutdown(self, restore_cnmi=True):
         try:
