@@ -44,3 +44,29 @@ def qmi_capabilities(at):
 def qmi_preference(at):
     legacy, lte = current(at)
     return [(0x12, struct.pack('<Q', legacy)), (0x23, lte.to_bytes(32, 'little'))]
+
+
+def selection_masks(at, tlvs):
+    """Plan vendor band masks while preserving bits with unknown meaning."""
+    from .uim import Malformed, _one
+
+    if set(tlvs) - {0x12, 0x15, 0x17, 0x24} or 0x12 not in tlvs:
+        raise Unsupported()
+    if (0x15 in tlvs) == (0x24 in tlvs):
+        raise Unsupported()
+    if 0x17 in tlvs and _one(tlvs[0x17]) != 1:
+        raise Unsupported()
+    legacy_data = tlvs[0x12]
+    lte_data = tlvs[0x15] if 0x15 in tlvs else tlvs[0x24]
+    if len(legacy_data) != 8 or len(lte_data) != (8 if 0x15 in tlvs else 32):
+        raise Malformed()
+    legacy, lte = int.from_bytes(legacy_data, 'little'), int.from_bytes(lte_data, 'little')
+    supported_legacy, supported_lte = capabilities(at)
+    if legacy & ~supported_legacy or lte & ~supported_lte or not (legacy or lte):
+        raise Unsupported()
+    old_fdd = int.from_bytes(_bytes(at, 'ZFDDBAND', 3), 'little')
+    old_lte = int.from_bytes(_bytes(at, 'ZLTEBAND', 9), 'little')
+    fdd_mask = 1 if supported_legacy & (1 << 22) else 0
+    new_fdd = (old_fdd & ~fdd_mask) | (1 if legacy & (1 << 22) else 0)
+    new_lte = (old_lte & ~supported_lte) | lte
+    return new_fdd.to_bytes(3, 'little'), new_lte.to_bytes(9, 'little')

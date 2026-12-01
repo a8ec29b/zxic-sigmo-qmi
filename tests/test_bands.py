@@ -1,10 +1,10 @@
 import struct
 import unittest
 
-from zxic_qmi.bands import qmi_capabilities, qmi_preference
+from zxic_qmi.bands import qmi_capabilities, qmi_preference, selection_masks
 from zxic_qmi.dms import DMS
 from zxic_qmi.nas import NAS
-from zxic_qmi.uim import Unsupported
+from zxic_qmi.uim import Malformed, Unsupported
 from zxic_qmi.usb_at import ATCommandError
 
 
@@ -46,6 +46,28 @@ class BandTest(unittest.TestCase):
         at.values['ZLTEAMTBAND'] = '256,0,0,0,0,0,0,0,0'
         with self.assertRaises(Unsupported):
             qmi_capabilities(at)
+
+    def test_plan_band_selection_preserves_unreported_vendor_bits(self):
+        at = BandAT()
+        tlvs = {0x12: struct.pack('<Q', 0), 0x24: (1 << 2).to_bytes(32, 'little'), 0x17: b'\1'}
+        fdd, lte = selection_masks(at, tlvs)
+        self.assertEqual(fdd, bytes((190, 0, 4)))
+        old = int.from_bytes(bytes((255, 60, 31, 127, 226, 17, 0, 52, 2)), 'little')
+        supported = int.from_bytes(bytes((149, 0, 0, 0, 224, 1, 0, 0, 0)), 'little')
+        self.assertEqual(int.from_bytes(lte, 'little'), (old & ~supported) | (1 << 2))
+        self.assertEqual(selection_masks(at, {0x12: struct.pack('<Q', 1 << 22),
+                                               0x15: struct.pack('<Q', 1 << 2)})[1], lte)
+
+    def test_plan_band_selection_rejects_unknown_and_malformed_fields(self):
+        at = BandAT()
+        for tlvs in ({0x12: bytes(8), 0x24: (1 << 1).to_bytes(32, 'little')},
+                     {0x12: bytes(8), 0x24: bytes(32)},
+                     {0x12: bytes(8), 0x24: bytes(32), 0x11: bytes(2)},
+                     {0x12: bytes(8), 0x24: bytes(32), 0x17: b'\0'}):
+            with self.subTest(tlvs=tlvs), self.assertRaises(Unsupported):
+                selection_masks(at, tlvs)
+        with self.assertRaises(Malformed):
+            selection_masks(at, {0x12: bytes(8), 0x24: bytes(31)})
 
     def test_qmi_queries_include_band_fields(self):
         at = BandAT()
