@@ -155,19 +155,14 @@ class NASTest(unittest.TestCase):
             NAS(at).request(0x31, {})
 
     def test_unknown_signal_reports_no_radio_measurements(self):
-        class NoSignal:
-            def at(self, command):
-                self.asserted = command
-                return '+CSQ: 99,99,0\r\nOK\r\n'
-        at = NoSignal()
+        at = FakeAT('+CEREG: 2,2\r\nOK', '')
+        at.responses['AT+CSQ'] = '+CSQ: 99,99,0\r\nOK\r\n'
         self.assertEqual(NAS(at).request(0x4F, {}), [])
-        self.assertEqual(at.asserted, 'AT+CSQ')
 
     def test_vendor_signal_code_does_not_fail_status_query(self):
-        class VendorSignal:
-            def at(self, command):
-                return '+CSQ: 144,99,17\r\nOK\r\n'
-        self.assertEqual(NAS(VendorSignal()).request(0x4F, {}), [])
+        at = FakeAT('+CEREG: 2,2\r\nOK', '')
+        at.responses['AT+CSQ'] = '+CSQ: 144,99,17\r\nOK\r\n'
+        self.assertEqual(NAS(at).request(0x4F, {}), [])
 
     def test_standard_gsm_signal_is_returned_as_signed_rssi(self):
         for strength, expected in ((0, -113), (15, -83), (31, -51)):
@@ -188,6 +183,33 @@ class NASTest(unittest.TestCase):
         self.assertEqual(frame[13:], struct.pack('<BH', 0x14, len(expected)) + expected)
         at.responses['AT+CSQ'] = '+CSQ: 15,99\r\nOK'
         self.assertEqual(dict(nas.request(0x4F, {}))[0x14], expected)
+        at.responses['AT+CSQ'] = '+CSQ: 99,99\r\nOK'
+        self.assertEqual(dict(nas.request(0x4F, {}))[0x14], expected)
+
+    def test_signal_poll_keeps_last_value_on_failed_read(self):
+        class InterruptibleAT(FakeAT):
+            def at(self, command):
+                if command == 'AT+CESQ' and self.fail:
+                    raise RuntimeError('transport timeout')
+                return super().at(command)
+        at = InterruptibleAT('+CEREG: 2,5,"5908","08057704",7\r\nOK', '')
+        at.fail = False
+        at.responses['AT+CSQ'] = '+CSQ: 142,99\r\nOK'
+        at.responses['AT+CESQ'] = '+CESQ: 99,99,255,255,24,42\r\nOK'
+        nas = NAS(at)
+        nas.register_events(1, {0x19: b'\1'})
+        self.assertEqual(len(nas.poll_events(0)), 1)
+        at.fail = True
+        with self.assertLogs(level='WARNING'):
+            self.assertEqual(nas.poll_events(5), [])
+        at.fail = False
+        self.assertEqual(nas.poll_events(10), [])
+        at.responses['AT+CESQ'] = 'OK'
+        with self.assertLogs(level='WARNING'):
+            self.assertEqual(nas.poll_events(15), [])
+        at.responses['AT+CEREG?'] = '+CEREG: 2,2\r\nOK'
+        frame, = nas.poll_events(20)
+        self.assertEqual(frame[13:], b'')
 
     def test_lte_signal_requires_registration_and_valid_rsrp(self):
         at = FakeAT('+CEREG: 2,5,"5908","08057704",7\r\nOK', '')
@@ -202,9 +224,18 @@ class NASTest(unittest.TestCase):
         at.responses['AT+CEREG?'] = '+CEREG: 2,2\r\nOK'
         self.assertEqual(NAS(at).request(0x4F, {}), [])
 
+    def test_vendor_signal_fields_follow_vendor_display(self):
+        at = FakeAT('+CEREG: 2,5,"5908","08057704",7\r\nOK', '')
+        at.responses['AT+CSQ'] = '+CSQ: 142,99,17\r\nOK'
+        at.responses['AT+CESQ'] = '+CESQ: 99,99,255,255,23,41\r\nOK'
+        at.responses['AT+ZEMSCIQ=1'] = '+ZEMSCIQ: 1,16,134575876,255,22792,"46001",80,1650,3,41,23,255,5,0,0\r\nOK'
+        at.responses['AT+ZEPCG=31,1,0'] = '+ZEPCG: 31,1,1,6\r\nOK'
+        self.assertEqual(struct.unpack('<bbhh', dict(NAS(at).request(0x4F, {}))[0x14]),
+                         (-41, -23, -100, 60))
+
     def test_standard_csq_is_not_reported_as_gsm_on_lte_or_unknown_rat(self):
         for cops in ('+COPS: 0,2,"53001",7\r\nOK', '+COPS: 0\r\nOK'):
-            at = FakeAT('', '', cops)
+            at = FakeAT('+CEREG: 2,2\r\nOK', '', cops)
             at.responses['AT+CSQ'] = '+CSQ: 15,99\r\nOK'
             self.assertEqual(NAS(at).request(0x4F, {}), [])
 
@@ -213,7 +244,7 @@ class NASTest(unittest.TestCase):
             def at(self, command):
                 if command == 'AT+CSQ':
                     return '+CSQ: 15,99\r\nOK'
-                raise RuntimeError('operator unavailable')
+                raise ATCommandError('operator unavailable')
         self.assertEqual(NAS(UnavailableRAT()).request(0x4F, {}), [])
 
     def test_roaming_registered_lte(self):

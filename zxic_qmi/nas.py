@@ -31,19 +31,39 @@ def _lte_signal(at):
         if len(registration) < 5 or registration[1].strip() not in ('1', '5') or registration[4].strip() != '7':
             return []
         response = at.at('AT+CESQ')
-    except RuntimeError:
+    except ATCommandError:
         return []
     match = re.search(r'(?m)^\s*\+CESQ:\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*$', response)
     if not match:
-        return []
+        raise RuntimeError('missing CESQ response')
     rsrq, rsrp = map(int, match.group(5, 6))
     if rsrp > 97:
         return []
-    # QMI's LTE aggregate requires every field. These out-of-range values
-    # indicate measurements unavailable from this device, not real readings.
+    # Match the vendor web display where its raw fields are available.
     rsrq_db = (rsrq - 40) // 2 if rsrq <= 34 else -128
     rsrp_dbm = -140 if rsrp == 0 else rsrp - 141
-    return [(0x14, struct.pack('<bbhh', -128, rsrq_db, rsrp_dbm, -32768))]
+    rssi_dbm, snr_tenths = -128, -32768
+    try:
+        cell = at.at('AT+ZEMSCIQ=1')
+        match = re.search(r'(?m)^\s*\+ZEMSCIQ:\s*([^\r\n]+)', cell)
+        if match:
+            fields = next(csv.reader([match.group(1)], skipinitialspace=True))
+            if len(fields) > 10 and fields[0].strip() == '1':
+                raw_rssi, raw_rsrq = int(fields[9]), int(fields[10])
+                if 0 <= raw_rssi <= 127:
+                    rssi_dbm = -raw_rssi
+                if 0 <= raw_rsrq <= 127:
+                    rsrq_db = -raw_rsrq
+    except (ATCommandError, ValueError):
+        pass
+    try:
+        response = at.at('AT+ZEPCG=31,1,0')
+        match = re.search(r'(?m)^\s*\+ZEPCG:\s*31\s*,\s*1\s*,\s*1\s*,\s*(-?\d+)\s*$', response)
+        if match and -3276 <= int(match.group(1)) <= 3276:
+            snr_tenths = int(match.group(1)) * 10
+    except ATCommandError:
+        pass
+    return [(0x14, struct.pack('<bbhh', rssi_dbm, rsrq_db, rsrp_dbm, snr_tenths))]
 
 
 class NAS:
@@ -216,12 +236,12 @@ class NAS:
             if not match:
                 raise RuntimeError('missing signal response')
             strength = int(match.group(1))
-            if 100 <= strength <= 197:
+            if strength == 99 or 100 <= strength <= 197:
                 return _lte_signal(self.at)
             if 0 <= strength <= 31:
                 try:
                     operator = self.at.at('AT+COPS?')
-                except RuntimeError:
+                except ATCommandError:
                     return []
                 match = re.search(r'(?m)^\s*\+COPS:\s*([^\r\n]+)', operator)
                 if match:
