@@ -127,7 +127,7 @@ class SupervisorTest(unittest.TestCase):
             self.assertEqual(popen.call_args.kwargs['env']['HOME'], '/home/tester')
             sigmo.stop()
             child.terminate.assert_called_once()
-            child.wait.assert_called_once()
+            child.wait.assert_called_once_with(timeout=50)
 
     def test_restart_preserves_sim_command(self):
         child = Mock(pid=42)

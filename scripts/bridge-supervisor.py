@@ -97,7 +97,7 @@ class SigmoSupervisor:
         self.recovering = False
         if self.child is not None and self.child.poll() is None:
             self.child.terminate()
-            self.child.wait(timeout=30)
+            self.child.wait(timeout=50)
         return self.status()
 
     def restart(self):
