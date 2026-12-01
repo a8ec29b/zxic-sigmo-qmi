@@ -339,6 +339,20 @@ class WDSTest(unittest.TestCase):
         self.assertEqual(dict(wds.request(2, 0x22, {}))[1], b'\x02')
         wds.request(2, 0x21, {1: second})
 
+    def test_ipv4_runtime_supplies_virtual_peer_when_pdp_has_no_gateway(self):
+        class NoGatewayAT(AT):
+            def at(self, command):
+                if command == 'AT+CGACT?':
+                    return '+CGACT: 2,1\r\nOK'
+                if command == 'AT+CGCONTRDP=2':
+                    return '+CGCONTRDP: 2,6,"ims","10.23.1.2"\r\nOK'
+                return super().at(command)
+        context, = runtime_contexts('+CGCONTRDP: 2,6,"ims","10.23.1.2"')
+        relay = type('Relay', (), {'running': True, 'statistics': (0, 0, 0, 0)})()
+        wds = WDS(NoGatewayAT())
+        wds.sessions[1] = (1, relay, context, ipaddress.IPv4Interface('10.23.1.2/32'))
+        self.assertEqual(dict(wds.request(1, 0x2D, {}))[0x20], bytes([254, 255, 254, 169]))
+
     def test_start_uses_explicit_family_without_prior_client_preference(self):
         context, = runtime_contexts('+CGCONTRDP: 2,6,"ims","10.23.1.2"')
         class Relay:

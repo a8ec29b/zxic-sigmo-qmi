@@ -312,3 +312,5 @@ adb -s DEVICE_SERIAL shell /tmp/zxic-cfg-unset KEY_NAME
 提交 8fc4dd1 已加载到实验桥；管理器重启 Sigmo 后，2026-11-30 13:52（UTC+8）的日志显示 Wi-Fi Calling 再次注册。此前本地 WDS 编码验证使用真实 NV 记录和模拟 CID，尚不代表 Sigmo 页面配置展示或修改已验证。
 
 IMS 转发启动失败时，设备端转发脚本的标准错误输出会写入桥接日志，QMI 错误日志也保留底层异常类型及信息，以便区分启动失败和握手超时。当前还未确认 One NZ 漫游下 VoLTE 数据通道可用。
+
+2026-12-01 实机 IMS PDP 返回 IPv4：设备 shell 的 printf 输出正确地址但退出码为 1，原启动脚本因此提前退出；修正后 UDP 握手通过。基带没有提供 IPv4 网关时，桥接报告虚拟点对点对端 169.254.255.254，类似 IPv6 的 fe80::1，并非运营商网关。Sigmo 已在 qmimux0 建立 IPv4 点对点路由，设备端转发器及输入隔离规则运行，Sigmo 进入 IMS 注册阶段。当前 One NZ 卡不支持漫游 VoLTE，不能以此验证 IMS 注册或业务报文端到端收发。

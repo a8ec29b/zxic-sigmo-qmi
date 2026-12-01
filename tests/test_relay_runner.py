@@ -54,7 +54,10 @@ class RelayRunnerTest(unittest.TestCase):
             relay.write_text('#!/bin/sh\nprintf "relay %s\\n" "$*" >> "$COMMANDS"\nexit 23\n')
             relay.chmod(0o755)
             env = dict(os.environ, IPTABLES=str(iptables), COMMANDS=str(commands))
-            result = subprocess.run(['sh', str(RUNNER), str(relay), 'wan2', '192.0.2.1',
+            runner = root / 'runner.sh'
+            runner.write_text(RUNNER.read_text().replace('set -eu',
+                'printf() { command printf "$@"; return 1; }\nset -eu', 1))
+            result = subprocess.run(['sh', str(runner), str(relay), 'wan2', '192.0.2.1',
                                      '46001', '192.0.2.2', 'c0000201'], env=env)
             self.assertEqual(result.returncode, 23)
             lines = commands.read_text().splitlines()

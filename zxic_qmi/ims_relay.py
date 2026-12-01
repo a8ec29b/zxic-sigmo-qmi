@@ -121,8 +121,8 @@ class IMSRelay:
                            stdout=subprocess.DEVNULL)
             args = [f'/tmp/zxic-ipv6-relay-run{suffix}.sh', f'/tmp/zxic-ipv6-relay-arm{suffix}',
                     interface, self.peer, str(self.port), self.host, self.local.ip.packed.hex()]
-            remote = self.remote = subprocess.Popen(self.adb + ['shell', shlex.join(args)],
-                                                   stdout=subprocess.DEVNULL)
+            command = shlex.join(args) + '; status=$?; echo "device IMS relay exit status: $status" >&2; exit "$status"'
+            remote = self.remote = subprocess.Popen(self.adb + ['shell', command])
             udp = self.udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             udp.bind((self.host, 0))
             udp.connect((self.peer, self.port))
@@ -140,6 +140,8 @@ class IMSRelay:
                         pass
                 udp.close()
             if remote is not None:
+                if remote.poll() is not None:
+                    logging.warning('ADB session for device IMS relay exited during startup: %s', remote.returncode)
                 try:
                     remote.wait(timeout=5)
                 except subprocess.TimeoutExpired:

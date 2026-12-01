@@ -79,7 +79,8 @@ __attribute__((used, noreturn)) static void run(unsigned long *stack) {
     link.protocol = address_size == 4 ? 0x0008 : 0xdd86;
     local.port[0] = port >> 8; local.port[1] = port;
     long udp = call(281, 2, 2, 0, 0, 0, 0), packet = call(281, 17, 2, link.protocol, 0, 0, 0);
-    if (udp < 0 || packet < 0) finish(1);
+    if (udp < 0) finish(11);
+    if (packet < 0) finish(12);
     if (call(54, packet, 0x8933, (long)&req, 0, 0, 0) < 0) finish(2);
     link.ifindex = req.index;
     if (call(282, packet, (long)&link, sizeof(link), 0, 0, 0) < 0 ||

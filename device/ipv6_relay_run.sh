@@ -20,7 +20,7 @@ case "${#address_hex}" in
         ;;
     8)
         set -- $(printf '%s' "$address_hex" | sed 's/../& /g')
-        address=$(printf '%d.%d.%d.%d' "0x$1" "0x$2" "0x$3" "0x$4")
+        address=$(printf '%d.%d.%d.%d' "0x$1" "0x$2" "0x$3" "0x$4" || :)
         iptables=${IPTABLES:-iptables}
         ;;
     *) exit 2 ;;
