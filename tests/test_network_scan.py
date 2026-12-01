@@ -4,7 +4,7 @@ from unittest.mock import MagicMock, patch
 
 from test_uim import decode_response, request
 from zxic_qmi.dispatch import Dispatcher
-from zxic_qmi.network_scan import NetworkScan, apply_mode, attach_command, mode_selection, registration_command, scan_tlvs
+from zxic_qmi.network_scan import NetworkScan, apply_mode, apply_roaming, attach_command, mode_selection, registration_command, roaming_selection, scan_tlvs
 from zxic_qmi.qmux import Request
 from zxic_qmi.uim import Malformed, Unsupported
 
@@ -15,6 +15,59 @@ def nas_scan(client=1):
 
 
 class NetworkScanTest(unittest.TestCase):
+    def test_roaming_preferences_reject_unmapped_or_combined_settings(self):
+        for preference in (1, 255):
+            self.assertEqual(roaming_selection({0x14: struct.pack('<H', preference), 0x17: b'\1'}), preference)
+        for value in (2, 3):
+            with self.assertRaises(Unsupported):
+                roaming_selection({0x14: struct.pack('<H', value)})
+        with self.assertRaises(Unsupported):
+            roaming_selection({0x14: b'\xff\0', 0x11: b'\x10\0'})
+        with self.assertRaises(Unsupported):
+            roaming_selection({0x14: b'\xff\0', 0x17: b'\0'})
+        with self.assertRaises(Malformed):
+            roaming_selection({0x14: b'\xff'})
+
+    def test_roaming_write_preserves_dial_mode_and_checks_baseband(self):
+        at = MagicMock()
+        at.__enter__.return_value = at
+        control = MagicMock()
+        control.request.side_effect = [
+            {'connectionMode': 'auto_dial', 'autoConnectWhenRoaming': 'off'},
+            {'result': 'success'},
+            {'connectionMode': 'auto_dial', 'autoConnectWhenRoaming': 'on'},
+        ]
+        with patch('zxic_qmi.usb_at.USBAT', return_value=at), \
+                patch('zxic_qmi.nas._system_configuration', return_value=(2, 12, 255)), \
+                patch('zxic_qmi.vendor_apn_control.VendorAPNControl', return_value=control):
+            apply_roaming('3-4', 'serial', '192.0.2.1', 255)
+        self.assertEqual(control.request.call_args_list[1].args[0],
+                         {'goformId': 'SET_CONNECTION_MODE', 'ConnectionMode': 'auto_dial',
+                          'roam_setting_option': 'on'})
+        self.assertEqual(control.request.call_args_list[1].kwargs, {'post': True})
+
+    def test_roaming_fails_if_dial_mode_changed(self):
+        at = MagicMock()
+        at.__enter__.return_value = at
+        control = MagicMock()
+        control.request.side_effect = [
+            {'connectionMode': 'auto_dial', 'autoConnectWhenRoaming': 'off'},
+            {'result': 'success'},
+            {'connectionMode': 'manual_dial', 'autoConnectWhenRoaming': 'on'},
+        ]
+        with patch('zxic_qmi.usb_at.USBAT', return_value=at), \
+                patch('zxic_qmi.vendor_apn_control.VendorAPNControl', return_value=control):
+            with self.assertRaisesRegex(RuntimeError, 'not saved'):
+                apply_roaming('3-4', 'serial', '192.0.2.1', 255)
+
+    def test_roaming_worker_runs_asynchronously(self):
+        req = Request(3, 1, 9, 0x33, {0x14: b'\xff\0', 0x17: b'\1'})
+        with patch('zxic_qmi.network_scan.pathlib.Path.read_text', return_value='0581'), \
+                patch('zxic_qmi.network_scan.subprocess.Popen') as launch:
+            worker = NetworkScan('3-4', ('serial', '192.0.2.1'))
+            worker.start(req)
+            self.assertEqual(launch.call_args.args[0][-4:], ['ROAM:', '255', 'serial', '192.0.2.1'])
+
     def test_mode_preferences_require_known_permanent_values(self):
         for bits, target in ((8, 'Only_WCDMA'), (16, 'Only_LTE'), (24, 'NETWORK_auto')):
             self.assertEqual(mode_selection({0x11: struct.pack('<H', bits), 0x17: b'\1'}), (target, bits))

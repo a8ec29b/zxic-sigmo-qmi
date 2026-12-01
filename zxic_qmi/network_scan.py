@@ -80,6 +80,50 @@ def mode_selection(tlvs):
     return mode, preference
 
 
+def roaming_selection(tlvs):
+    if set(tlvs) - {0x14, 0x17} or 0x14 not in tlvs:
+        raise Unsupported()
+    value = tlvs[0x14]
+    if len(value) != 2:
+        raise Malformed()
+    if 0x17 in tlvs and _one(tlvs[0x17]) != 1:
+        raise Unsupported()
+    preference = int.from_bytes(value, 'little')
+    if preference not in (1, 255):
+        raise Unsupported()
+    return preference
+
+
+def apply_roaming(device, serial, peer, preference):
+    from .nas import _system_configuration
+    from .usb_at import USBAT
+    from .vendor_apn_control import VendorAPNControl
+
+    at = USBAT(device)
+    at.port = 5
+    with at:
+        control = VendorAPNControl(serial, peer)
+        control.login()
+        before = control.request({'cmd': 'ConnectionMode'})
+        mode, current = before.get('connectionMode'), before.get('autoConnectWhenRoaming')
+        if mode not in ('auto_dial', 'manual_dial') or current not in ('on', 'off'):
+            raise Unsupported()
+        target = 'on' if preference == 255 else 'off'
+        if current != target:
+            result = control.request({'goformId': 'SET_CONNECTION_MODE', 'ConnectionMode': mode,
+                                      'roam_setting_option': target}, post=True)
+            if result.get('result') != 'success':
+                raise RuntimeError('vendor roaming selection failed')
+        after = control.request({'cmd': 'ConnectionMode'})
+        if after.get('connectionMode') != mode or after.get('autoConnectWhenRoaming') != target:
+            raise RuntimeError('vendor roaming setting was not saved')
+        deadline = time.monotonic() + 8
+        while _system_configuration(at)[2] != preference:
+            if time.monotonic() >= deadline:
+                raise RuntimeError('baseband roaming preference does not match vendor setting')
+            time.sleep(0.5)
+
+
 def apply_mode(device, serial, peer, mode, preference):
     from .bands import capabilities
     from .nas import _system_configuration
@@ -193,12 +237,16 @@ class NetworkScan:
                 raise Unsupported()
             mode, preference = mode_selection(request.tlvs)
             command, timeout = 'MODE:' + mode, str(preference)
+        elif request.message == 0x33 and 0x14 in request.tlvs:
+            if self.mode_control is None:
+                raise Unsupported()
+            command, timeout = 'ROAM:', str(roaming_selection(request.tlvs))
         else:
             command, timeout = registration_command(request.message, request.tlvs), '25'
         if self.process is not None:
             raise RuntimeError('network operation already in progress')
         arguments = [sys.executable, '-m', 'zxic_qmi.network_scan', self.device, command, timeout]
-        if command.startswith('MODE:'):
+        if command.startswith(('MODE:', 'ROAM:')):
             arguments.extend(self.mode_control)
         self.process = subprocess.Popen(arguments,
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -244,6 +292,8 @@ if __name__ == '__main__':
             set_selection(at, tlvs)
     elif command.startswith('MODE:'):
         apply_mode(sys.argv[1], sys.argv[4], sys.argv[5], command[5:], timeout)
+    elif command == 'ROAM:':
+        apply_roaming(sys.argv[1], sys.argv[4], sys.argv[5], timeout)
     else:
         at = USBAT(sys.argv[1])
         at.port = 5
