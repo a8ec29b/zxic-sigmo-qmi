@@ -68,6 +68,8 @@ class BandTest(unittest.TestCase):
         at.at = response
         self.assertEqual(dict(DMS(at).request(0x20, {}))[1],
                          struct.pack('<IIBBB', 0, 0, 2, 2, 2) + b'\x05\x08')
+        self.assertEqual(dict(NAS(at).request(0x34, {}))[0x11], struct.pack('<H', 0x18))
+        at.at = lambda command: '^SYSCONFIG: 2,99,1,2\r\nOK' if command == 'AT^SYSCONFIG?' else response(command)
         self.assertNotIn(0x11, dict(NAS(at).request(0x34, {})))
         at.at = lambda command: '^SYSCONFIG: 14,12,1,2\r\nOK' if command == 'AT^SYSCONFIG?' else response(command)
         self.assertEqual(dict(NAS(at).request(0x34, {}))[0x11], struct.pack('<H', 0x08))

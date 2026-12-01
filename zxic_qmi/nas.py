@@ -19,10 +19,10 @@ def _registration(response, prefix):
 
 def _system_configuration(at):
     response = at.at('AT^SYSCONFIG?')
-    match = re.search(r'(?m)^\s*\^SYSCONFIG:\s*(\d+)\s*,\s*\d+\s*,\s*([01])\s*,\s*\d+\s*$', response)
+    match = re.search(r'(?m)^\s*\^SYSCONFIG:\s*(\d+)\s*,\s*(\d+)\s*,\s*([01])\s*,\s*\d+\s*$', response)
     if not match:
         raise Unsupported()
-    return int(match.group(1)), 0xff if match.group(2) == '1' else 0x01
+    return int(match.group(1)), int(match.group(2)), 0xff if match.group(3) == '1' else 0x01
 
 
 class NAS:
@@ -178,12 +178,12 @@ class NAS:
             except (ATCommandError, Unsupported):
                 pass
             try:
-                mode, roaming = _system_configuration(self.at)
+                mode, order, roaming = _system_configuration(self.at)
                 values.append((0x14, struct.pack('<H', roaming)))
                 if band_values:
                     legacy, lte = capabilities(self.at)
                     supported = (8 if legacy & (1 << 22) else 0) | (16 if lte else 0)
-                    allowed = {14: 8, 17: 16}.get(mode, 0) & supported
+                    allowed = (supported if (mode, order) == (2, 12) else {14: 8, 17: 16}.get(mode, 0)) & supported
                     if allowed:
                         values.append((0x11, struct.pack('<H', allowed)))
             except (ATCommandError, Unsupported):
