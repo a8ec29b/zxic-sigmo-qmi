@@ -118,7 +118,7 @@ class USBAT:
         try:
             while not self.monitor_stop.wait(0.05):
                 with self.lock:
-                    self.read(20)
+                    self.read(2)
         except RuntimeError as error:
             self.monitor_error = error
     def check_health(self):
