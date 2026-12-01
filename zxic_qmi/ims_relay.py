@@ -122,7 +122,7 @@ class IMSRelay:
             args = [f'/tmp/zxic-ipv6-relay-run{suffix}.sh', f'/tmp/zxic-ipv6-relay-arm{suffix}',
                     interface, self.peer, str(self.port), self.host, self.local.ip.packed.hex()]
             remote = self.remote = subprocess.Popen(self.adb + ['shell', shlex.join(args)],
-                                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                                   stdout=subprocess.DEVNULL)
             udp = self.udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             udp.bind((self.host, 0))
             udp.connect((self.peer, self.port))

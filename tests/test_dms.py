@@ -26,7 +26,7 @@ class DMSTest(unittest.TestCase):
         at = FakeAT('\r\n+CEREG: (0-2)\r\n\r\nOK\r\n')
         values = decode_response(translate(dms_request(0x20), None, DMS(at)))[2]
         self.assertEqual(values[1], struct.pack('<IIBBBB', 0, 0, 2, 2, 1, 8))
-        self.assertEqual(at.commands, ['AT+CEREG=?'])
+        self.assertEqual(at.commands, ['AT+CEREG=?', 'AT+ZGSMAMTBAND?'])
 
     def test_imei_is_in_correct_tlv(self):
         at = FakeAT('\r\n+CGSN: 123456789012345\r\n\r\nOK\r\n')

@@ -7,7 +7,7 @@ import struct
 
 from .uim import Malformed, Unsupported, _one
 from .usb_at import ATCommandError
-from .bands import qmi_preference
+from .bands import capabilities, qmi_preference
 
 
 def _registration(response, prefix):
@@ -17,12 +17,12 @@ def _registration(response, prefix):
     return next(csv.reader([match.group(1)], skipinitialspace=True))
 
 
-def _roaming_preference(at):
+def _system_configuration(at):
     response = at.at('AT^SYSCONFIG?')
-    match = re.search(r'(?m)^\s*\^SYSCONFIG:\s*\d+\s*,\s*\d+\s*,\s*([01])\s*,\s*\d+\s*$', response)
+    match = re.search(r'(?m)^\s*\^SYSCONFIG:\s*(\d+)\s*,\s*\d+\s*,\s*([01])\s*,\s*\d+\s*$', response)
     if not match:
         raise Unsupported()
-    return 0xff if match.group(1) == '1' else 0x01
+    return int(match.group(1)), 0xff if match.group(2) == '1' else 0x01
 
 
 class NAS:
@@ -171,12 +171,21 @@ class NAS:
                 code = fields[2].strip()
                 if re.fullmatch(r'\d{5,6}', code):
                     values.append((0x1B, struct.pack('<HHB', int(code[:3]), int(code[3:]), len(code) == 6)))
+            band_values = {}
             try:
-                values.extend(qmi_preference(self.at))
+                band_values = dict(qmi_preference(self.at))
+                values.extend(band_values.items())
             except (ATCommandError, Unsupported):
                 pass
             try:
-                values.append((0x14, struct.pack('<H', _roaming_preference(self.at))))
+                mode, roaming = _system_configuration(self.at)
+                values.append((0x14, struct.pack('<H', roaming)))
+                if band_values:
+                    legacy, lte = capabilities(self.at)
+                    supported = (8 if legacy & (1 << 22) else 0) | (16 if lte else 0)
+                    allowed = {14: 8, 17: 16}.get(mode, 0) & supported
+                    if allowed:
+                        values.append((0x11, struct.pack('<H', allowed)))
             except (ATCommandError, Unsupported):
                 pass
             return values

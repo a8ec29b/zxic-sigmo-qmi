@@ -250,7 +250,7 @@ class WDS:
                     except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as cleanup_error:
                         logging.warning('cannot release IMS PDP after relay failure: %s', cleanup_error)
                 if isinstance(error, (OSError, subprocess.SubprocessError, TimeoutError)):
-                    raise RuntimeError('cannot start IMS relay') from error
+                    raise RuntimeError(f'cannot start IMS relay: {type(error).__name__}: {error}') from error
                 raise
             if ((cid is not None and cid != context.cid) or
                     (family is not None and family != address.version) or

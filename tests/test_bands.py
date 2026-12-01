@@ -5,6 +5,7 @@ from zxic_qmi.bands import qmi_capabilities, qmi_preference
 from zxic_qmi.dms import DMS
 from zxic_qmi.nas import NAS
 from zxic_qmi.uim import Unsupported
+from zxic_qmi.usb_at import ATCommandError
 
 
 class BandAT:
@@ -19,6 +20,8 @@ class BandAT:
 
     def at(self, command):
         name = command.removeprefix('AT+').removesuffix('?')
+        if name not in self.values:
+            raise ATCommandError('unsupported command')
         return f'+{name}: {self.values[name]}\r\nOK\r\n'
 
 
@@ -51,3 +54,20 @@ class BandTest(unittest.TestCase):
         values = dict(NAS(at).request(0x34, {}))
         self.assertEqual(values[0x16], b'\1')
         self.assertEqual(values[0x23], dict(qmi_preference(at))[0x23])
+
+    def test_modes_are_backed_by_vendor_capability_and_sysconfig(self):
+        at = BandAT()
+        at.values['COPS'] = '1'
+        original = at.at
+        def response(command):
+            if command == 'AT+CEREG=?':
+                return '+CEREG: (0-2)\r\nOK'
+            if command == 'AT^SYSCONFIG?':
+                return '^SYSCONFIG: 2,12,1,2\r\nOK'
+            return original(command)
+        at.at = response
+        self.assertEqual(dict(DMS(at).request(0x20, {}))[1],
+                         struct.pack('<IIBBB', 0, 0, 2, 2, 2) + b'\x05\x08')
+        self.assertNotIn(0x11, dict(NAS(at).request(0x34, {})))
+        at.at = lambda command: '^SYSCONFIG: 14,12,1,2\r\nOK' if command == 'AT^SYSCONFIG?' else response(command)
+        self.assertEqual(dict(NAS(at).request(0x34, {}))[0x11], struct.pack('<H', 0x08))

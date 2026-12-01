@@ -5,7 +5,7 @@ import struct
 
 from .uim import Unsupported, _one
 from .usb_at import ATCommandError
-from .bands import qmi_capabilities
+from .bands import capabilities, qmi_capabilities
 
 
 class DMS:
@@ -26,8 +26,17 @@ class DMS:
             response = self.at.at('AT+CEREG=?')
             if '+CEREG:' not in response:
                 raise Unsupported()
+            radios = [8]
+            try:
+                legacy, lte = capabilities(self.at)
+            except (ATCommandError, Unsupported):
+                pass
+            else:
+                radios = ([5] if legacy & (1 << 22) else []) + ([8] if lte else [])
+                if not radios:
+                    raise Unsupported()
             # The AT interface does not report QMI's maximum-rate fields.
-            core = struct.pack('<IIBBBB', 0, 0, 2, 2, 1, 8)
+            core = struct.pack('<IIBBB', 0, 0, 2, 2, len(radios)) + bytes(radios)
             return [(0x01, core)]
         if message in self._identity:
             command, prefix, tag = self._identity[message]
