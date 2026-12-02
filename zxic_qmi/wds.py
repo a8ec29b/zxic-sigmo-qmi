@@ -198,6 +198,9 @@ class WDS:
     def shutdown(self):
         for client in list(self.sessions):
             self.release(client)
+        retry = getattr(self.activator, 'retry_unattached', None)
+        if retry is not None:
+            retry({session[2].cid for session in self.sessions.values()})
 
     def live_session(self, client):
         session = self.sessions.get(client)

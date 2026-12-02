@@ -90,6 +90,10 @@ class DirectPDPActivator(IMSActivator):
             return False
         return cid not in self.created
 
+    def retry_unattached(self, attached):
+        for cid in set(self.configured) - set(attached):
+            self.release_reservation_safely(cid, ())
+
     def release(self, cid, interface, address):
         if cid not in self.created:
             return

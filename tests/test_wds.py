@@ -78,6 +78,18 @@ class WDSTest(unittest.TestCase):
         wds.release(1)
         self.assertNotIn(1, wds.profile_filters)
 
+    def test_shutdown_retries_only_unattached_owned_contexts(self):
+        activator = Mock()
+        relay = Mock(running=True)
+        relay.close.side_effect = RuntimeError('relay did not stop')
+        context, = runtime_contexts('+CGCONTRDP: 3,6,"cmhk","10.0.0.1"')
+        wds = WDS(AT(), activator=activator)
+        wds.sessions[1] = (1, relay, context, ipaddress.IPv4Interface('10.0.0.1/24'))
+        with self.assertLogs(level='WARNING'):
+            wds.shutdown()
+        activator.retry_unattached.assert_called_once_with({3})
+        activator.release.assert_not_called()
+
     def test_failed_disconnect_cleanup_notifies_and_does_not_abort_other_sessions(self):
         context, = runtime_contexts('+CGCONTRDP: 2,6,"ims","fe80::1"')
         address = ipaddress.IPv6Interface('2001:db8::1/64')

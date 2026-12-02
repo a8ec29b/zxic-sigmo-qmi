@@ -68,6 +68,14 @@ class DirectPDPTest(unittest.TestCase):
         self.assertEqual(self.activator.created, {})
         self.assertNotIn('AT+CGDCONT=3', self.at.commands)
 
+    def test_shutdown_retry_skips_attached_then_releases_unattached(self):
+        with patch.object(self.activator, 'device', side_effect=self.device):
+            self.activator.acquire_data('cmhk', family=4)
+            self.activator.retry_unattached({3})
+            self.assertTrue(self.at.active and self.address)
+            self.activator.retry_unattached(set())
+        self.assertFalse(self.at.active or self.address or self.up)
+
     def test_busy_route_prevents_release(self):
         with patch.object(self.activator, 'device', side_effect=self.device):
             self.activator.acquire_data('cmhk', family=4)
