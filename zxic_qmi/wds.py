@@ -10,6 +10,10 @@ from .uim import Malformed, Unsupported
 from .vendor_apn import qmi_vendor_profiles, vendor_families
 
 
+class PDPChanged(RuntimeError):
+    """A fresh runtime response identifies a different underlying PDP."""
+
+
 class WDS:
     def __init__(self, at, wda=None, relay_factory=None, vendor_profiles=None, vendor_control=None, activator=None):
         self.at = at
@@ -153,24 +157,31 @@ class WDS:
             if client in self.disconnected:
                 continue
             if session[1].running and activity.get(session[2].cid) is not False:
-                if client in self.extended and activity.get(session[2].cid) is True:
+                changed = False
+                current = None
+                if (activity.get(session[2].cid) is True and
+                        (client in self.extended or getattr(session[1], 'shared_ipv4', False) is True)):
                     try:
                         current = dict(self.request(client, 0x2D, {}))
+                    except PDPChanged as error:
+                        logging.warning('WDS PDP changed: %s', error)
+                        changed = True
                     except (RuntimeError, ValueError) as error:
                         logging.warning('cannot poll WDS runtime settings: %s', error)
-                    else:
-                        previous = self.runtime_snapshots.get(client)
-                        self.runtime_snapshots[client] = current
-                        if previous is not None:
-                            fields = ((3, (0x14,)), (4, (0x15, 0x16, 0x27, 0x28)), (8, (0x1E, 0x25)),
-                                      (9, (0x20, 0x21, 0x26)), (11, (0x23, 0x2E)), (13, (0x29,)), (15, (0x2B,)))
-                            mask = sum(1 << bit for bit, tags in fields
-                                       if any(previous.get(tag) != current.get(tag) for tag in tags))
-                            if mask:
-                                payload = struct.pack('<BHI', 0x10, 4, mask)
-                                body = struct.pack('<BHHH', 4, 0, 0x8C, len(payload)) + payload
-                                indications.append(struct.pack('<BHBBB', 1, len(body) + 5, 0x80, 1, client) + body)
-                continue
+                if current is not None and client in self.extended:
+                    previous = self.runtime_snapshots.get(client)
+                    self.runtime_snapshots[client] = current
+                    if previous is not None:
+                        fields = ((3, (0x14,)), (4, (0x15, 0x16, 0x27, 0x28)), (8, (0x1E, 0x25)),
+                                  (9, (0x20, 0x21, 0x26)), (11, (0x23, 0x2E)), (13, (0x29,)), (15, (0x2B,)))
+                        mask = sum(1 << bit for bit, tags in fields
+                                   if any(previous.get(tag) != current.get(tag) for tag in tags))
+                        if mask:
+                            payload = struct.pack('<BHI', 0x10, 4, mask)
+                            body = struct.pack('<BHHH', 4, 0, 0x8C, len(payload)) + payload
+                            indications.append(struct.pack('<BHBBB', 1, len(body) + 5, 0x80, 1, client) + body)
+                if not changed:
+                    continue
             try:
                 session[1].close()
             except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as error:
@@ -393,6 +404,9 @@ class WDS:
                             (family == 6 and item.local.is_link_local and
                              item.local.packed[8:] == address.ip.packed[8:]))]
             if len(current) != 1:
+                if not current and any(item.cid == context.cid and item.local is not None and item.local.version == family
+                                       for item in candidates):
+                    raise PDPChanged('IMS PDP runtime no longer matches relay address')
                 raise RuntimeError('IMS PDP runtime no longer matches relay address')
             values = qmi_runtime_tlvs(current[0], family, address)
             if getattr(relay, 'shared_ipv4', False) is True:

@@ -474,6 +474,42 @@ class WDSTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'runtime no longer matches'):
             wds.request(1, 0x2D, {})
 
+    def test_shared_ipv4_disconnects_after_confirmed_pdp_change_without_subscription(self):
+        class SharedAT:
+            response = '+CGCONTRDP: 1,5,"web","10.23.1.2"\r\nOK'
+            def at(self, command):
+                if command == 'AT+CGACT?':
+                    return '+CGACT: 1,1\r\nOK'
+                if command == 'AT+CGCONTRDP=1':
+                    if isinstance(self.response, Exception):
+                        raise self.response
+                    return self.response
+                raise AssertionError(command)
+        context, = runtime_contexts('+CGCONTRDP: 1,5,"web","10.23.1.2"')
+        relay = Mock(running=True, mtu=1400, shared_ipv4=True,
+                     pdp_address=ipaddress.IPv4Address('10.23.1.2'),
+                     virtual_gateway=ipaddress.IPv4Address('198.18.0.1'))
+        at = SharedAT()
+        wds = WDS(at)
+        wds.sessions[1] = (1, relay, context, ipaddress.IPv4Interface('198.18.0.2/30'))
+        self.assertEqual(wds.poll_events(0), [])
+        at.response = ('+CGCONTRDP: 1,5,"web","10.23.1.2"\r\n'
+                       '+CGCONTRDP: 1,5,"web","10.23.1.2"\r\nOK')
+        with self.assertLogs(level='WARNING'):
+            self.assertEqual(wds.poll_events(5), [])
+        self.assertNotIn(1, wds.disconnected)
+        at.response = RuntimeError('temporary AT failure')
+        with self.assertLogs(level='WARNING'):
+            self.assertEqual(wds.poll_events(10), [])
+        self.assertNotIn(1, wds.disconnected)
+        at.response = '+CGCONTRDP: 1,5,"web","10.23.1.3"\r\nOK'
+        with self.assertLogs(level='WARNING'):
+            indication, = wds.poll_events(15)
+        self.assertEqual(indication[13:], bytes.fromhex('0102000100'))
+        self.assertIn(1, wds.disconnected)
+        relay.close.assert_called_once()
+        self.assertEqual(wds.poll_events(20), [])
+
     def test_start_uses_explicit_family_without_prior_client_preference(self):
         context, = runtime_contexts('+CGCONTRDP: 2,6,"ims","10.23.1.2"')
         class Relay:
