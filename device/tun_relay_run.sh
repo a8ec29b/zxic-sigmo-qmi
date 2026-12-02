@@ -1,6 +1,23 @@
 #!/bin/sh
 set -eu
 
+if [ "${1:-}" != --worker ]; then
+    [ "$#" -eq 9 ] || exit 2
+    sh "$0" --worker "$@" &
+    worker=$!
+    stop_worker() {
+        kill "$worker" 2>/dev/null || :
+        wait "$worker" 2>/dev/null || :
+    }
+    trap 'stop_worker; exit 129' HUP
+    trap 'stop_worker; exit 130' INT
+    trap 'stop_worker; exit 143' TERM
+    status=0
+    wait "$worker" || status=$?
+    exit "$status"
+fi
+shift
+
 # RELAY TUN WAN DEVICE_IP UDP_PORT HOST_IP VIRTUAL_IP GATEWAY MTU
 [ "$#" -eq 9 ] || exit 2
 relay=$1 tun=$2 wan=$3 device_ip=$4 port=$5 host_ip=$6 virtual=$7 gateway=$8 mtu=$9
