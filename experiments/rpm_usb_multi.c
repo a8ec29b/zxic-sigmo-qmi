@@ -57,6 +57,32 @@ static void message(const char *text) {
     call(4, 2, (long)text, n);
 }
 
+#ifdef ZXIC_TRACE
+static void trace(int pair, int side, char operation) {
+    char line[] = "pair=0 side=0 op=R\n";
+    line[5] += pair;
+    line[12] += side;
+    line[17] = operation;
+    message(line);
+}
+#endif
+
+static int flush(struct pair *pair, int index, int side) {
+    struct flow *flow = &pair->flow[1 - side];
+    long r;
+    if (flow->start == flow->end) return 0;
+#ifdef ZXIC_TRACE
+    trace(index, side, 'W');
+#else
+    (void)index;
+#endif
+    r = call(4, pair->fd[side], (long)(flow->data + flow->start), flow->end - flow->start);
+    if (r == -4 || r == -11) return 0;
+    if (r <= 0) { message("write failed\n"); return -1; }
+    flow->start += (int)r;
+    return 0;
+}
+
 int run(int argc, char **argv) {
     struct pair pairs[PAIRS] = {0};
     struct pollfd fds[PAIRS * 2];
@@ -105,20 +131,19 @@ int run(int argc, char **argv) {
         if (r < 0) { message("poll failed\n"); goto done; }
         for (i = 0; i < count; i++) for (side = 0; side < 2; side++) {
             struct pollfd *p = &fds[i * 2 + side];
-            struct flow *src = &pairs[i].flow[side], *dst = &pairs[i].flow[1 - side];
+            struct flow *src = &pairs[i].flow[side];
             if (p->revents & (POLLERR | POLLHUP | POLLNVAL)) { message("port lost\n"); goto done; }
             if (p->revents & POLLIN) {
                 r = call(3, p->fd, (long)src->data, BUFFER);
                 if (r == -4 || r == -11) continue;
                 if (r <= 0) { message("read failed\n"); goto done; }
+#ifdef ZXIC_TRACE
+                trace(i, side, 'R');
+#endif
                 src->start = 0; src->end = (int)r;
+                if (flush(&pairs[i], i, 1 - side) < 0) goto done;
             }
-            if (p->revents & POLLOUT) {
-                r = call(4, p->fd, (long)(dst->data + dst->start), dst->end - dst->start);
-                if (r == -4 || r == -11) continue;
-                if (r <= 0) { message("write failed\n"); goto done; }
-                dst->start += (int)r;
-            }
+            if ((p->revents & POLLOUT) && flush(&pairs[i], i, side) < 0) goto done;
         }
     }
 done:
