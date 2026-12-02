@@ -74,7 +74,8 @@ def main():
             if config.get('activate_data') is True:
                 if config.get('activate_ims') is not True or config.get('shared_ipv4'):
                     raise ValueError('activate_data requires activate_ims and no shared_ipv4')
-                activator = DataActivator(at, serial, config.get('release_ims') is True)
+                activator = DataActivator(at, serial, config.get('release_ims') is True,
+                                          config.get('reserve_ims_for_data') is True)
             elif config.get('activate_ims') is True:
                 activator = IMSActivator(at, serial, config.get('release_ims') is True)
             vendor_profiles = lambda: read_vendor_apns(serial)

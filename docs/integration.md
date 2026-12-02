@@ -406,3 +406,9 @@ TUN 管理脚本现由外层进程等待独立的设备端工作进程，规则�
 2026-12-02 新增实验性普通 APN 自主拨号：配置 `activate_ims: true`、`activate_data: true`、`release_ims: true`，并移除 `shared_ipv4` 后，桥接可通过厂商 IPC 建立无认证的独立 IPv4 承载。这个路径要求已有唯一、活动的 IMS PDP，以降低厂商复用其定义的风险；它不承诺指定 CID，也不支持认证或自动建立 IPv6。请求结果不明确时不会重复拨号或将承载认领为自己创建，停用仍要求运行身份和设备路由检查通过。固件仍可能改变空闲上下文定义，该变化没有通用恢复方法；接口和地址已识别后，准备阶段失败会尝试按身份及路由检查释放承载；若无法唯一识别接口或清理检查失败，已建立的 PDP 可能保留，需检查设备状态。该选项默认关闭。
 
 实机将 `ims` CID 2 暂时激活后，由 Sigmo 使用 `cmhk`、IPv4、无认证发起连接，桥接自主创建 CID 3，Sigmo 在 `zxic0` 获得实际地址；绑定该网卡的 3 次 ICMP 均成功，HTTPS 返回 200。Sigmo 断开后桥接确认释放 CID 3；随后手动释放实验用 CID 2，CID 1 默认承载保持活动，原共享模式配置恢复。此验证未覆盖认证、IPv6、IMS 与数据同时由 Sigmo 建立或其他固件。
+
+2026-12-02 对 Access_Jetfi 配置只读检查 EF.MSISDN：USIM 应用、USIM 下 DF.TELECOM 以及 MF 下 DF.TELECOM 的 `6F40` 均返回 `6A82`。MF 路径的 SELECT 响应已先用 GET RESPONSE 取回后再查目标。因当前配置未提供该文件，无法在这张卡上验证 QMI 写记录；不能将 Sigmo 保存的号码当成卡内号码。
+
+新增默认关闭的 `reserve_ims_for_data: true`：与 `activate_ims`、`activate_data`、`release_ims` 配合使用，且不能同时使用 `shared_ipv4`。若 IMS 定义存在但未激活，桥接先建立临时 IMS 预留，待确认新的普通数据 PDP 已活动后再核对身份和路由并释放 IMS；若普通数据请求结果不明确，则保留 IMS 预留以免固件稍后复用其定义，须检查设备状态。释放依赖可唯一识别的设备 IPv4 接口；无此接口或安全检查失败会保留 IMS 并记录警告。
+
+在 IMS CID 2 初始停用的条件下，Sigmo 以 `cmhk`、IPv4、无认证发起连接，桥接自动激活 IMS CID 2、创建数据 CID 3、释放 IMS CID 2；Sigmo `zxic0` 上两次 ICMP 成功、HTTPS 返回 200。Sigmo 断开后 CID 3 停用，CID 1 默认承载继续活动，配置已恢复。此结果仅覆盖当前固件和卡，不代表其他认证方式或 IPv6 已验证。

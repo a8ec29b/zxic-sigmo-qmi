@@ -65,6 +65,65 @@ class DataActivatorTests(unittest.TestCase):
                 self.activator.acquire_data('cmhk')
         self.assertEqual(self.activator.created, {})
 
+    def test_inactive_ims_can_be_reserved_then_released_after_data_ready(self):
+        self.at.ims_active = False
+        activator = DataActivator(self.at, 'device', True, reserve_ims=True)
+        reservation = [(SimpleNamespace(cid=2), SimpleNamespace(
+            cid=2, bearer_id=6, apn='ims', local=ipaddress.ip_address('10.2.3.4')))]
+
+        def acquire(cid):
+            self.at.ims_active = True
+            activator.created[cid] = activator.identity(reservation)
+            return reservation
+
+        result = SimpleNamespace(returncode=0, stdout='ZXIC_ACTIVATE_STATUS:0\n')
+        with (patch.object(activator, 'acquire', side_effect=acquire),
+              patch.object(activator, 'release_reservation') as release,
+              patch('zxic_qmi.ims_activate.subprocess.run', return_value=result),
+              patch('zxic_qmi.ims_activate.active_runtime_contexts', return_value=self.contexts)):
+            self.assertEqual(activator.acquire_data('cmhk'), self.contexts)
+        release.assert_called_once_with(2, reservation)
+        self.assertIn(3, activator.created)
+
+    def test_uncertain_data_result_keeps_ims_reservation(self):
+        self.at.ims_active = False
+        activator = DataActivator(self.at, 'device', True, reserve_ims=True)
+        reservation = [(SimpleNamespace(cid=2), SimpleNamespace(
+            cid=2, bearer_id=6, apn='ims', local=ipaddress.ip_address('10.2.3.4')))]
+
+        def acquire(cid):
+            self.at.ims_active = True
+            activator.created[cid] = activator.identity(reservation)
+            return reservation
+
+        result = SimpleNamespace(returncode=0, stdout='ZXIC_ACTIVATE_STATUS:5\n')
+        with (patch.object(activator, 'acquire', side_effect=acquire),
+              patch.object(activator, 'release_reservation') as release,
+              patch('zxic_qmi.ims_activate.subprocess.run', return_value=result)):
+            with self.assertRaisesRegex(RuntimeError, 'not confirmed'):
+                activator.acquire_data('cmhk')
+        release.assert_not_called()
+        self.assertIn(2, activator.created)
+
+    def test_deploy_failure_releases_reservation_before_data_request(self):
+        self.at.ims_active = False
+        activator = DataActivator(self.at, 'device', True, reserve_ims=True)
+        reservation = [(SimpleNamespace(cid=2), SimpleNamespace(
+            cid=2, bearer_id=6, apn='ims', local=ipaddress.ip_address('10.2.3.4')))]
+
+        def acquire(cid):
+            self.at.ims_active = True
+            activator.created[cid] = activator.identity(reservation)
+            return reservation
+
+        with (patch.object(activator, 'acquire', side_effect=acquire),
+              patch.object(activator, 'release_reservation') as release,
+              patch('zxic_qmi.ims_activate.subprocess.run', side_effect=OSError('deploy failed'))):
+            with self.assertRaisesRegex(OSError, 'deploy failed'):
+                activator.acquire_data('cmhk')
+        release.assert_called_once_with(2, reservation)
+        self.assertFalse(activator.data_attempted)
+
 
 if __name__ == '__main__':
     unittest.main()

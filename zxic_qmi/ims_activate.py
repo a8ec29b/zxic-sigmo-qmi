@@ -1,11 +1,12 @@
 """Experimental activation of the firmware's predefined IMS PDP."""
 from pathlib import Path
 import ipaddress
+import logging
 import re
 import subprocess
 import time
 
-from .pdp import active_runtime_contexts, context_activity, context_definitions
+from .pdp import active_runtime_contexts, context_activity, context_definitions, ipv4_interface
 
 
 def shared_default_route(routes, rules, interface, address):
@@ -131,9 +132,30 @@ class IMSActivator:
 class DataActivator(IMSActivator):
     """Experimental independent, unauthenticated IPv4v6 PDP activation."""
 
-    def __init__(self, at, serial, release_on_stop=False):
+    def __init__(self, at, serial, release_on_stop=False, reserve_ims=False):
+        if reserve_ims and not release_on_stop:
+            raise ValueError('IMS reservation requires PDP release')
         super().__init__(at, serial, release_on_stop)
         self.data_attempted = False
+        self.reserve_ims = reserve_ims
+
+    def release_reservation(self, cid, contexts):
+        addresses = subprocess.run(['adb', '-s', self.serial, 'shell', 'ip', '-o', '-4', 'addr', 'show'],
+                                   check=True, capture_output=True, text=True, timeout=5).stdout
+        routes = subprocess.run(['adb', '-s', self.serial, 'shell', 'cat', '/proc/net/route'],
+                                check=True, capture_output=True, text=True, timeout=5).stdout
+        matches = [match for _, context in contexts if isinstance(context.local, ipaddress.IPv4Address)
+                   if (match := ipv4_interface(context, addresses, routes)) is not None]
+        if len(matches) != 1:
+            raise RuntimeError('cannot identify reserved IMS PDP interface')
+        interface, address = matches[0]
+        self.release(cid, interface, address.ip)
+
+    def release_reservation_safely(self, cid, contexts):
+        try:
+            self.release_reservation(cid, contexts)
+        except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as error:
+            logging.warning('cannot release temporary IMS reservation: %s', error)
 
     def acquire_data(self, apn, cid=None):
         if not re.fullmatch(r'[A-Za-z0-9.-]{1,100}', apn) or apn.casefold() == 'ims':
@@ -141,17 +163,32 @@ class DataActivator(IMSActivator):
         definitions = context_definitions(self.at.at('AT+CGDCONT?'))
         activity = context_activity(self.at.at('AT+CGACT?'))
         ims = [item for item in definitions if item.apn.casefold() == 'ims']
-        if len(ims) != 1 or activity.get(ims[0].cid) is not True:
-            raise RuntimeError('IMS PDP must be active before data activation')
+        if len(ims) != 1 or activity.get(ims[0].cid) is None:
+            raise RuntimeError('cannot identify IMS PDP activity')
         if any(item.cid not in activity for item in definitions):
             raise RuntimeError('PDP activity is unknown')
         if cid is not None:
             raise RuntimeError('cannot request a specific CID for data activation')
         if self.data_attempted:
             raise RuntimeError('data activation already attempted; outcome is not confirmed')
+        reservation = None
+        if not activity[ims[0].cid]:
+            if not self.reserve_ims:
+                raise RuntimeError('IMS PDP must be active before data activation')
+            reservation = self.acquire(ims[0].cid)
+            if ims[0].cid not in self.created:
+                raise RuntimeError('IMS reservation ownership is not confirmed')
+            activity = context_activity(self.at.at('AT+CGACT?'))
+            if activity.get(ims[0].cid) is not True:
+                raise RuntimeError('IMS reservation is no longer active')
         active_before = {key for key, value in activity.items() if value}
         deploy = Path(__file__).resolve().parent.parent / 'scripts/deploy-ims-activate.sh'
-        subprocess.run([str(deploy), self.serial], check=True, timeout=30, stdout=subprocess.DEVNULL)
+        try:
+            subprocess.run([str(deploy), self.serial], check=True, timeout=30, stdout=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError):
+            if reservation is not None:
+                self.release_reservation_safely(ims[0].cid, reservation)
+            raise
         self.data_attempted = True
         result = subprocess.run(['adb', '-s', self.serial, 'shell',
                                  f'/tmp/zxic-ims-activate data {apn}; status=$?; echo; echo ZXIC_ACTIVATE_STATUS:$status'],
@@ -171,6 +208,8 @@ class DataActivator(IMSActivator):
                 created_cid = ids.pop()
                 self.created[created_cid] = self.identity(contexts)
                 self.data_attempted = False
+                if reservation is not None:
+                    self.release_reservation_safely(ims[0].cid, reservation)
                 print(f'数据 PDP {created_cid} 运行时地址已就绪。', flush=True)
                 return contexts
             if time.monotonic() >= deadline:
