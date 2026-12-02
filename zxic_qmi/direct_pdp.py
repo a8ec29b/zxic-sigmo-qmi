@@ -1,0 +1,122 @@
+"""Experimental direct AT activation for predefined IPv4 PDP contexts."""
+import ipaddress
+import logging
+import re
+import subprocess
+import time
+
+from .ims_activate import IMSActivator, shared_default_route
+from .pdp import active_runtime_contexts, context_activity, context_definitions
+
+
+class DirectPDPActivator(IMSActivator):
+    """Own a configured CID/interface pair for one bridge process lifetime."""
+
+    def __init__(self, at, serial, interfaces, prefix=24):
+        super().__init__(at, serial, release_on_stop=True)
+        self.interfaces = {int(cid): name for cid, name in interfaces.items()}
+        if (not self.interfaces or any(not 1 <= cid <= 255 or
+                not re.fullmatch(r'wan[1-9][0-9]*', name)
+                for cid, name in self.interfaces.items()) or
+                len(set(self.interfaces.values())) != len(self.interfaces)):
+            raise ValueError('invalid direct PDP interface mapping')
+        self.prefix = int(prefix)
+        if not 1 <= self.prefix <= 32:
+            raise ValueError('invalid direct PDP IPv4 prefix')
+        self.pending = set()
+        self.configured = {}
+
+    def device(self, *args):
+        return subprocess.run(['adb', '-s', self.serial, 'shell', *args], check=True,
+                              capture_output=True, text=True, timeout=8).stdout
+
+    def acquire(self, cid=None):
+        raise RuntimeError('direct IMS activation is not implemented')
+
+    def acquire_data(self, apn, cid=None, family=None):
+        if family != 4 or not apn or apn.casefold() == 'ims':
+            raise RuntimeError('direct PDP activation supports predefined IPv4 data only')
+        definitions = [item for item in context_definitions(self.at.at('AT+CGDCONT?'))
+                       if item.apn.casefold() == apn.casefold() and item.cid in self.interfaces
+                       and (cid is None or item.cid == cid) and item.pdp_type in ('IP', 'IPV4V6')]
+        if len(definitions) != 1:
+            raise RuntimeError('cannot identify one mapped predefined PDP')
+        target = definitions[0].cid
+        interface = self.interfaces[target]
+        if target in self.pending or target in self.created:
+            raise RuntimeError('PDP activation outcome or ownership already recorded')
+        if context_activity(self.at.at('AT+CGACT?')).get(target) is not False:
+            raise RuntimeError('mapped PDP is not confirmed inactive')
+        link = self.device('ip', '-o', 'link', 'show', interface)
+        match = re.search(r'<([^>]*)>', link)
+        addresses = self.device('ip', '-o', 'addr', 'show', 'dev', interface)
+        if not match or 'UP' in match.group(1).split(',') or re.search(r'\binet6?\s', addresses):
+            raise RuntimeError('mapped interface is not idle')
+        for version in ('-4', '-6'):
+            routes = self.device('ip', version, 'route', 'show', 'table', 'all')
+            if re.search(r'\bdev\s+' + re.escape(interface) + r'(?:\s|$)', routes):
+                raise RuntimeError('mapped interface already has routes')
+        self.pending.add(target)
+        self.at.at(f'AT+CGACT=1,{target}', timeout=25)
+        deadline = time.monotonic() + 15
+        while True:
+            contexts = [(item, context) for item, context in active_runtime_contexts(self.at, apn)
+                        if item.cid == target and isinstance(context.local, ipaddress.IPv4Address)]
+            if len(contexts) == 1:
+                break
+            if time.monotonic() >= deadline:
+                raise RuntimeError('direct PDP activation result is not confirmed')
+            time.sleep(1)
+        address = contexts[0][1].local
+        self.created[target] = self.identity(contexts)
+        self.configured[target] = (interface, address, False)
+        try:
+            self.device('ip', 'addr', 'add', f'{address}/{self.prefix}', 'dev', interface)
+            self.configured[target] = (interface, address, True)
+            self.device('ip', 'link', 'set', interface, 'up')
+        except (OSError, subprocess.SubprocessError):
+            # A failed ADB operation can have taken effect; retain ownership for manual recovery.
+            raise
+        self.pending.remove(target)
+        return contexts
+
+    def release_reservation_safely(self, cid, contexts):
+        if cid not in self.configured:
+            return False
+        interface, address, _ = self.configured[cid]
+        try:
+            self.release(cid, interface, address)
+        except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as error:
+            logging.warning('cannot release direct PDP: %s', error)
+            return False
+        return cid not in self.created
+
+    def release(self, cid, interface, address):
+        if cid not in self.created:
+            return
+        stored_interface, stored_address, added = self.configured[cid]
+        if interface != stored_interface or address != stored_address or not added:
+            raise RuntimeError('direct PDP interface ownership is uncertain')
+        contexts = [(item, context) for item, context in active_runtime_contexts(self.at, None)
+                    if item.cid == cid]
+        if not self.created[cid].issubset(self.identity(contexts)):
+            raise RuntimeError('direct PDP changed since activation')
+        for version in ('-4', '-6'):
+            routes = self.device('ip', version, 'route', 'show', 'table', 'all')
+            rules = self.device('ip', version, 'rule', 'show')
+            if shared_default_route(routes, rules, interface, address):
+                raise RuntimeError('direct PDP interface carries a shared default route')
+        addresses = self.device('ip', '-o', 'addr', 'show', 'dev', interface)
+        ipv4 = re.findall(r'\binet\s+(\S+)', addresses)
+        ipv6 = re.findall(r'\binet6\s+(\S+)', addresses)
+        if ipv4 != [f'{address}/{self.prefix}'] or any(not ipaddress.IPv6Interface(a).ip.is_link_local for a in ipv6):
+            raise RuntimeError('direct PDP interface addresses changed')
+        self.device('ip', 'addr', 'del', f'{address}/{self.prefix}', 'dev', interface)
+        self.device('ip', 'link', 'set', interface, 'down')
+        self.at.at(f'AT+CGACT=0,{cid}', timeout=25)
+        if context_activity(self.at.at('AT+CGACT?')).get(cid) is not False:
+            raise RuntimeError('direct PDP deactivation was not confirmed')
+        del self.configured[cid]
+        del self.created[cid]
+        self.pending.discard(cid)
+        print(f'Direct PDP {cid} and interface {interface} released.', flush=True)

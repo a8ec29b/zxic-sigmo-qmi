@@ -1,0 +1,100 @@
+import ipaddress
+import unittest
+from unittest.mock import patch
+
+from zxic_qmi.direct_pdp import DirectPDPActivator
+
+
+class AT:
+    def __init__(self):
+        self.active = False
+        self.commands = []
+
+    def at(self, command, timeout=None):
+        self.commands.append(command)
+        if command == 'AT+CGDCONT?':
+            return '+CGDCONT: 3,"IPV4V6","cmhk"\r\nOK\r\n'
+        if command == 'AT+CGACT?':
+            return f'+CGACT: 3,{int(self.active)}\r\nOK\r\n'
+        if command == 'AT+CGACT=1,3':
+            self.active = True
+            return 'OK'
+        if command == 'AT+CGACT=0,3':
+            self.active = False
+            return 'OK'
+        if command == 'AT+CGCONTRDP=3':
+            return '+CGCONTRDP: 3,6,"cmhk","10.1.2.3.255.0.0.0",,"8.8.8.8"\r\nOK'
+        raise AssertionError(command)
+
+
+class DirectPDPTest(unittest.TestCase):
+    def setUp(self):
+        self.at = AT()
+        self.activator = DirectPDPActivator(self.at, 'serial', {'3': 'wan3'})
+        self.address = False
+        self.up = False
+        self.shared = False
+        self.actions = []
+
+    def device(self, *args):
+        self.actions.append(args)
+        if args == ('ip', '-o', 'link', 'show', 'wan3'):
+            return '7: wan3: <BROADCAST,MULTICAST,NOARP> state DOWN'
+        if args == ('ip', '-o', 'addr', 'show', 'dev', 'wan3'):
+            return '7: wan3 inet 10.1.2.3/24 scope global wan3' if self.address else '7: wan3'
+        if args[1:4] == ('-4', 'route', 'show') or args[1:4] == ('-6', 'route', 'show'):
+            return 'default dev wan3' if self.shared else ''
+        if args[1:3] in (('-4', 'rule'), ('-6', 'rule')):
+            return ''
+        if args[:3] == ('ip', 'addr', 'add'):
+            self.address = True
+        elif args[:3] == ('ip', 'addr', 'del'):
+            self.address = False
+        elif args == ('ip', 'link', 'set', 'wan3', 'up'):
+            self.up = True
+        elif args == ('ip', 'link', 'set', 'wan3', 'down'):
+            self.up = False
+        else:
+            raise AssertionError(args)
+        return ''
+
+    def test_activate_and_release_preserves_predefined_context(self):
+        with patch.object(self.activator, 'device', side_effect=self.device):
+            contexts = self.activator.acquire_data('cmhk', family=4)
+            self.assertEqual(contexts[0][1].local, ipaddress.ip_address('10.1.2.3'))
+            self.assertTrue(self.address and self.up and self.at.active)
+            self.activator.release(3, 'wan3', contexts[0][1].local)
+        self.assertFalse(self.address or self.up or self.at.active)
+        self.assertEqual(self.activator.created, {})
+        self.assertNotIn('AT+CGDCONT=3', self.at.commands)
+
+    def test_busy_route_prevents_release(self):
+        with patch.object(self.activator, 'device', side_effect=self.device):
+            self.activator.acquire_data('cmhk', family=4)
+            self.shared = True
+            with self.assertRaisesRegex(RuntimeError, 'shared default'):
+                self.activator.release(3, 'wan3', ipaddress.ip_address('10.1.2.3'))
+        self.assertTrue(self.at.active and self.address)
+
+    def test_unknown_activation_result_is_not_retried(self):
+        def fail(command, timeout=None):
+            if command == 'AT+CGACT=1,3':
+                raise TimeoutError('unknown outcome')
+            return AT.at(self.at, command, timeout)
+        with patch.object(self.activator, 'device', side_effect=self.device), patch.object(self.at, 'at', side_effect=fail):
+            with self.assertRaises(TimeoutError):
+                self.activator.acquire_data('cmhk', family=4)
+            with self.assertRaisesRegex(RuntimeError, 'already recorded'):
+                self.activator.acquire_data('cmhk', family=4)
+
+    def test_rejects_unmapped_or_unsupported_requests(self):
+        with self.assertRaises(RuntimeError):
+            self.activator.acquire_data('cmhk', family=6)
+        with self.assertRaises(RuntimeError):
+            self.activator.acquire_data('other', family=4)
+        with self.assertRaises(ValueError):
+            DirectPDPActivator(self.at, 'serial', {'3': 'wan3;reboot'})
+
+
+if __name__ == '__main__':
+    unittest.main()

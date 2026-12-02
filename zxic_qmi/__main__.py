@@ -21,6 +21,7 @@ from .wda import WDA
 from .ussd import VoiceUSSD
 from .ims_relay import IMSRelay, RelayResources
 from .ims_activate import DataActivator, IMSActivator
+from .direct_pdp import DirectPDPActivator
 from .qmap_router import QmapRouterPool
 from .vendor_apn import read_vendor_apns
 from .vendor_apn_control import VendorAPNControl
@@ -71,15 +72,21 @@ def main():
             band_write = config.get('vendor_band_write') is True
             router_pool = QmapRouterPool()
             relay_resources = RelayResources(config['port'])
-            if config.get('activate_data') is True:
+            direct = config.get('direct_pdp')
+            if direct is not None:
+                if config.get('shared_ipv4') or config.get('activate_data') or config.get('activate_ims'):
+                    raise ValueError('direct_pdp cannot be combined with other activation paths')
+                activator = DirectPDPActivator(at, serial, direct['interfaces'], direct.get('prefix', 24))
+            elif config.get('activate_data') is True:
                 if config.get('activate_ims') is not True or config.get('shared_ipv4'):
                     raise ValueError('activate_data requires activate_ims and no shared_ipv4')
                 activator = DataActivator(at, serial, config.get('release_ims') is True,
                                           config.get('reserve_ims_for_data') is True)
             elif config.get('activate_ims') is True:
                 activator = IMSActivator(at, serial, config.get('release_ims') is True)
-            vendor_profiles = lambda: read_vendor_apns(serial)
-            if config.get('vendor_apn_write') is True:
+            if direct is None:
+                vendor_profiles = lambda: read_vendor_apns(serial)
+            if direct is None and config.get('vendor_apn_write') is True:
                 vendor_control = VendorAPNControl(serial, config['peer'])
             relay_factory = lambda: IMSRelay(at, serial, config['host'], config['peer'], config['port'],
                                              router_pool=router_pool, resources=relay_resources, activator=activator,
