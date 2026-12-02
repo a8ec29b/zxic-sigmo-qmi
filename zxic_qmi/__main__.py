@@ -68,11 +68,11 @@ def main():
         if args.experimental_ims_relay:
             config = json.loads(args.experimental_ims_relay.read_text())
             serial = (at.path / 'serial').read_text().strip()
-            dms.hardware_revision = lambda: hardware_revision(serial)
             band_write = config.get('vendor_band_write') is True
             router_pool = QmapRouterPool()
             relay_resources = RelayResources(config['port'])
             direct = config.get('direct_pdp')
+            dms.hardware_revision = lambda: hardware_revision(serial, persistent_fallback=direct is not None)
             if direct is not None:
                 if config.get('shared_ipv4') or config.get('activate_data') or config.get('activate_ims'):
                     raise ValueError('direct_pdp cannot be combined with other activation paths')
