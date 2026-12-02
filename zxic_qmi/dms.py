@@ -21,6 +21,7 @@ class DMS:
     def __init__(self, at, hardware_revision=None):
         self.at = at
         self.hardware_revision = hardware_revision
+        self.identity_cache = {}
 
     def request(self, message, tlvs):
         if message == 0x45:
@@ -43,11 +44,20 @@ class DMS:
             return [(0x01, core)]
         if message in self._identity:
             command, prefix, tag = self._identity[message]
-            response = self.at.at(command)
+            try:
+                response = self.at.at(command)
+            except ATCommandError as error:
+                if message not in self.identity_cache or not re.search(r'(?m)^\s*\+CME ERROR:\s*6003\s*$', str(error).split('：', 1)[-1]):
+                    raise
+                logging.warning('%s unavailable; using value read earlier on this USB connection', prefix)
+                return [(tag, self.identity_cache[message])]
             match = re.search(r'(?m)^\s*\+' + prefix + r':\s*([^\r\n]+)', response)
             if not match:
                 raise RuntimeError('missing AT identity response')
-            return [(tag, match.group(1).strip().encode('ascii'))]
+            value = match.group(1).strip().encode('ascii')
+            if message in (0x22, 0x23):
+                self.identity_cache[message] = value
+            return [(tag, value)]
         if message == 0x2C:
             try:
                 revision = self.hardware_revision() if self.hardware_revision else ''

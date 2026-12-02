@@ -34,6 +34,34 @@ class DMSTest(unittest.TestCase):
         self.assertEqual(values[0x11], b'123456789012345')
         self.assertEqual(at.commands, ['AT+CGSN'])
 
+    def test_model_fallback_is_limited_to_prior_value_and_specific_error(self):
+        from zxic_qmi.usb_at import ATCommandError
+
+        class ModelAT:
+            response = '+CGMM: 7520V3_MIFI\r\nOK\r\n'
+
+            def at(self, command):
+                if isinstance(self.response, Exception):
+                    raise self.response
+                return self.response
+
+        at = ModelAT()
+        dms = DMS(at)
+        self.assertEqual(dms.request(0x22, {})[0][1], b'7520V3_MIFI')
+        at.response = ATCommandError('设备命令失败：+CME ERROR: 6003')
+        with self.assertLogs(level='WARNING'):
+            self.assertEqual(dms.request(0x22, {})[0][1], b'7520V3_MIFI')
+        with self.assertRaises(ATCommandError):
+            DMS(at).request(0x22, {})
+        at.response = '+CGMR: TEST_REV\r\nOK\r\n'
+        self.assertEqual(dms.request(0x23, {})[0][1], b'TEST_REV')
+        at.response = ATCommandError('设备命令失败：+CME ERROR: 6003')
+        with self.assertLogs(level='WARNING'):
+            self.assertEqual(dms.request(0x23, {})[0][1], b'TEST_REV')
+        at.response = ATCommandError('设备命令失败：+CME ERROR: 10')
+        with self.assertRaises(ATCommandError):
+            dms.request(0x22, {})
+
     def test_subscriber_number_uses_voice_entry(self):
         at = FakeAT('+CNUM: "fax","555000",129,,5\r\n'
                     '+CNUM: "main","12025550123",145,,4\r\nOK\r\n')
