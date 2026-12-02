@@ -60,6 +60,7 @@ class UIM:
         self.euicc_channels = set()
         self.channel_clients = {}
         self.uncertain_closes = set()
+        self.eid_pending = set()
         self.event_clients = {}
         self.event_snapshot = None
         self.event_iccid = b''
@@ -160,6 +161,7 @@ class UIM:
                     self.euicc_channels.clear()
                     self.channel_clients.clear()
                     self.uncertain_closes.clear()
+                    self.eid_pending.clear()
                     self.event_iccid = b''
                     self.event_pin = None
                 elif iccid:
@@ -656,6 +658,7 @@ class UIM:
             raise
         self.channels.remove(channel)
         self.euicc_channels.discard(channel)
+        self.eid_pending.discard(channel)
         self.channel_clients.pop(channel, None)
         self.uncertain_closes.discard(channel)
         return []
@@ -696,6 +699,31 @@ class UIM:
                 raise RuntimeError('authentication challenge already attempted') from None
             except sqlite3.Error as error:
                 raise RuntimeError('unable to record authentication attempt') from error
+        eid_read = (channel in self.euicc_channels and
+                    command[1:] == bytes.fromhex('E2910006BF3E035C015A'))
+        eid_response = (channel in self.eid_pending and
+                        command[1:] == bytes.fromhex('C0000015'))
+        self.eid_pending.discard(channel)
+        response = self._send_command(command)
+        if eid_read and response == b'\x61\x15':
+            self.eid_pending.add(channel)
+        if (eid_response and len(response) == 23 and response[-2:] == b'\x90\x00' and
+                not response.startswith(bytes.fromhex('BF3E125A10'))):
+            logging.warning('invalid eUICC EID response; repeating read-only EID query')
+            query = bytes([command[0]]) + bytes.fromhex('E2910006BF3E035C015A')
+            if self._send_command(query) != b'\x61\x15':
+                raise RuntimeError('cannot recover eUICC EID response')
+            response = self._send_command(command)
+            if (len(response) != 23 or response[-2:] != b'\x90\x00' or
+                    not response.startswith(bytes.fromhex('BF3E125A10'))):
+                raise RuntimeError('cannot recover eUICC EID response')
+        if channel in self.euicc_channels and response[-2] == 0x91:
+            # 91xx reports APDU success and a pending proactive SIM command.
+            # Preserve the application data for the LPA, which expects 9000.
+            response = response[:-2] + b'\x90\x00'
+        return [(0x10, struct.pack('<H', len(response)) + response)]
+
+    def _send_command(self, command):
         data = command.hex().upper()
         name = 'CSIM' if self.sim_command.startswith('csim') else 'ZSIM'
         argument = f'"{data}"' if self.sim_command.endswith('-quoted') else data
@@ -707,11 +735,7 @@ class UIM:
         response = bytes.fromhex(match.group(2))
         if not 2 <= len(response) <= 1024:
             raise RuntimeError('invalid ZSIM response length')
-        if channel in self.euicc_channels and response[-2] == 0x91:
-            # 91xx reports APDU success and a pending proactive SIM command.
-            # Preserve the application data for the LPA, which expects 9000.
-            response = response[:-2] + b'\x90\x00'
-        return [(0x10, struct.pack('<H', len(response)) + response)]
+        return response
 
     def authenticate(self, tlvs):
         session = tlvs[0x01]

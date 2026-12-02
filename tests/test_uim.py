@@ -535,6 +535,78 @@ class UIMTest(unittest.TestCase):
         uim.open({0x10: b'\x02\xa0\x00'})
         self.assertEqual(dict(uim.send(tlvs))[0x10], b'\x04\x00\x12\x34\x91\x0b')
 
+    def test_corrupted_eid_response_retries_only_the_read_only_query(self):
+        eid = bytes.fromhex('BF3E125A10') + bytes.fromhex('89' * 16) + b'\x90\x00'
+        class EIDAT(FakeAT):
+            def __init__(self):
+                super().__init__()
+                self.replies = iter((b'\x61\x15', b'\x00' + b'\xff' * 20 + b'\x90\x00',
+                                     b'\x61\x15', eid))
+            def at(self, command):
+                if command.startswith('AT+ZSIM=') and bytes.fromhex(command.split(',')[1])[1] in (0xe2, 0xc0):
+                    self.commands.append(command)
+                    response = next(self.replies).hex().upper()
+                    return f'+ZSIM: {len(response)},"{response}",0\r\nOK\r\n'
+                return super().at(command)
+        at = EIDAT()
+        uim = UIM(at)
+        aid = bytes.fromhex('A0000005591010FFFFFFFF8900000100')
+        uim.open({0x10: bytes([len(aid)]) + aid})
+        query = bytes.fromhex('81E2910006BF3E035C015A')
+        get = bytes.fromhex('81C0000015')
+        def send(command):
+            return dict(uim.send({0x10: b'\x01', 0x02: struct.pack('<H', len(command)) + command}))[0x10][2:]
+        try:
+            self.assertEqual(send(query), b'\x61\x15')
+            with self.assertLogs(level='WARNING'):
+                self.assertEqual(send(get), eid)
+            apdus = [bytes.fromhex(cmd.split(',')[1]) for cmd in at.commands if cmd.startswith('AT+ZSIM=')]
+            self.assertEqual(apdus[-4:], [query, get, query, get])
+        finally:
+            uim.shutdown()
+
+    def test_eid_recovery_does_not_apply_to_other_apdus(self):
+        class ReplyAT(FakeAT):
+            def at(self, command):
+                if command.startswith('AT+ZSIM=') and bytes.fromhex(command.split(',')[1])[1] in (0xe2, 0xc0):
+                    self.commands.append(command)
+                    result = '6115' if bytes.fromhex(command.split(',')[1])[1] == 0xe2 else '00' + 'FF' * 20 + '9000'
+                    return f'+ZSIM: {len(result)},"{result}",0\r\nOK\r\n'
+                return super().at(command)
+        at = ReplyAT()
+        uim = UIM(at)
+        aid = bytes.fromhex('A0000005591010FFFFFFFF8900000100')
+        uim.open({0x10: bytes([len(aid)]) + aid})
+        try:
+            for command in (bytes.fromhex('81E2910003BF2200'), bytes.fromhex('81C0000015')):
+                uim.send({0x10: b'\x01', 0x02: struct.pack('<H', len(command)) + command})
+            self.assertEqual(len(at.commands), 4)
+        finally:
+            uim.shutdown()
+
+    def test_eid_recovery_stops_after_one_unsuccessful_attempt(self):
+        class CorruptAT(FakeAT):
+            def at(self, command):
+                if command.startswith('AT+ZSIM=') and bytes.fromhex(command.split(',')[1])[1] in (0xe2, 0xc0):
+                    self.commands.append(command)
+                    result = '6115' if bytes.fromhex(command.split(',')[1])[1] == 0xe2 else '00' + 'FF' * 20 + '9000'
+                    return f'+ZSIM: {len(result)},"{result}",0\r\nOK\r\n'
+                return super().at(command)
+        at = CorruptAT()
+        uim = UIM(at)
+        aid = bytes.fromhex('A0000005591010FFFFFFFF8900000100')
+        uim.open({0x10: bytes([len(aid)]) + aid})
+        query = bytes.fromhex('81E2910006BF3E035C015A')
+        get = bytes.fromhex('81C0000015')
+        try:
+            uim.send({0x10: b'\x01', 0x02: struct.pack('<H', len(query)) + query})
+            with self.assertLogs(level='WARNING'):
+                with self.assertRaisesRegex(RuntimeError, 'cannot recover eUICC EID response'):
+                    uim.send({0x10: b'\x01', 0x02: struct.pack('<H', len(get)) + get})
+            self.assertEqual(len(at.commands), 6)
+        finally:
+            uim.shutdown()
+
     def test_failed_apdu_is_not_retried(self):
         class FailingAT(FakeAT):
             def at(self, command):
