@@ -96,6 +96,21 @@ class WDSTest(unittest.TestCase):
         self.assertNotIn(1, wds.disconnected)
         activator.release.assert_called_once_with(2, 'wan2', address.ip)
 
+    def test_failed_pdp_release_retains_session_for_retry(self):
+        context, = runtime_contexts('+CGCONTRDP: 2,6,"ims","fe80::1"')
+        address = ipaddress.IPv6Interface('2001:db8::1/64')
+        relay = Mock(interface='wan2', running=False)
+        activator = Mock()
+        activator.release.side_effect = [RuntimeError('cannot inspect routes'), None]
+        wds = WDS(AT(), activator=activator)
+        wds.sessions[1] = (10, relay, context, address)
+        with self.assertRaisesRegex(RuntimeError, 'cannot inspect routes'):
+            wds.request(1, 0x21, {1: struct.pack('<I', 10)})
+        self.assertIn(1, wds.sessions)
+        wds.request(1, 0x21, {1: struct.pack('<I', 10)})
+        self.assertNotIn(1, wds.sessions)
+        self.assertEqual(activator.release.call_count, 2)
+
     def test_failed_relay_releases_created_pdp_only_without_another_session(self):
         context, = runtime_contexts('+CGCONTRDP: 2,6,"ims","fe80::1"')
         address = ipaddress.IPv6Interface('2001:db8::1/64')

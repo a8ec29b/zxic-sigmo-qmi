@@ -66,12 +66,13 @@ class WDS:
         session = self.sessions.get(client)
         if session:
             session[1].close()
-            del self.sessions[client]
             if self.activator is not None:
-                self.release_pdp(session[2].cid, session[1].interface, session[3].ip)
+                self.release_pdp(session[2].cid, session[1].interface, session[3].ip, client)
+            del self.sessions[client]
 
-    def release_pdp(self, cid, interface, address):
-        if self.activator is not None and not any(other[2].cid == cid for other in self.sessions.values()):
+    def release_pdp(self, cid, interface, address, excluding=None):
+        if self.activator is not None and not any(owner != excluding and other[2].cid == cid
+                                                  for owner, other in self.sessions.items()):
             self.activator.release(cid, interface, address)
 
     def client_in_use(self, client):
