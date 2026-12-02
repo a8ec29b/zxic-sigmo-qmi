@@ -399,7 +399,7 @@ class WDS:
             elif not any(tag == 0x20 for tag, _ in values):
                 # Raw IP has no Ethernet next hop; this is the virtual peer.
                 values.append((0x20, ipaddress.IPv4Address('169.254.255.254').packed[::-1]))
-            return values + [(0x29, struct.pack('<I', 1400)), (0x2B, bytes([family]))]
+            return values + [(0x29, struct.pack('<I', relay.mtu)), (0x2B, bytes([family]))]
         if message == 0xA2:
             if client in self.sessions:
                 raise Unsupported()

@@ -240,6 +240,7 @@ class WDSTest(unittest.TestCase):
 
         class Relay:
             running = True
+            mtu = 1400
 
             def close(self):
                 self.running = False
@@ -404,6 +405,7 @@ class WDSTest(unittest.TestCase):
                 return super().at(command)
         class Relay:
             running = False
+            mtu = 1280
             def start(self, mux, cid=None, family=6):
                 self.running = True
                 if family == 4:
@@ -420,6 +422,7 @@ class WDSTest(unittest.TestCase):
         first = dict(wds.request(1, 0x20, {0x31: b'\x02', 0x19: b'\x04'}))[1]
         second = dict(wds.request(2, 0x20, {0x31: b'\x02', 0x19: b'\x06'}))[1]
         runtime = dict(wds.request(1, 0x2D, {}))
+        self.assertEqual(runtime[0x29], struct.pack('<I', 1280))
         self.assertEqual(runtime[0x1e], bytes([2, 1, 23, 10]))
         self.assertEqual(runtime[0x21], bytes([252, 255, 255, 255]))
         self.assertEqual(runtime[0x2b], b'\x04')
@@ -442,7 +445,7 @@ class WDSTest(unittest.TestCase):
                     return '+CGCONTRDP: 2,6,"ims","10.23.1.2"\r\nOK'
                 return super().at(command)
         context, = runtime_contexts('+CGCONTRDP: 2,6,"ims","10.23.1.2"')
-        relay = type('Relay', (), {'running': True, 'statistics': (0, 0, 0, 0)})()
+        relay = type('Relay', (), {'running': True, 'mtu': 1400, 'statistics': (0, 0, 0, 0)})()
         wds = WDS(NoGatewayAT())
         wds.sessions[1] = (1, relay, context, ipaddress.IPv4Interface('10.23.1.2/32'))
         self.assertEqual(dict(wds.request(1, 0x2D, {}))[0x20], bytes([254, 255, 254, 169]))
@@ -546,6 +549,7 @@ class WDSTest(unittest.TestCase):
         class Relay:
             running = False
             closed = False
+            mtu = 1400
             def start(self, mux, cid=None, family=None):
                 self.mux = mux
                 self.cid = cid
@@ -591,6 +595,7 @@ class WDSTest(unittest.TestCase):
                 return self.activity if command == 'AT+CGACT?' else self.runtime
         class Relay:
             running = True
+            mtu = 1400
         at = RuntimeAT()
         wds = WDS(at)
         context, = runtime_contexts('+CGCONTRDP: 2,6,"ims","fe80::1"')

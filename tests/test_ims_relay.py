@@ -7,6 +7,12 @@ from zxic_qmi.ims_relay import IMSRelay, RelayResources
 from zxic_qmi.pdp import runtime_contexts
 
 
+def device_output(output, mtu='1400'):
+    def run(args, **kwargs):
+        return SimpleNamespace(stdout=mtu if args[-1].endswith('/mtu') else output)
+    return run
+
+
 class IMSRelayTests(unittest.TestCase):
     def test_pump_counts_forwarded_packets_per_session(self):
         pool = MagicMock()
@@ -34,7 +40,7 @@ class IMSRelayTests(unittest.TestCase):
         proc = '20010db8000000000000000000001234 06 40 00 80 wan2\n'
         with (patch('zxic_qmi.ims_relay.active_runtime_contexts',
                     return_value=[(definition, ipv4), (definition, ipv6)]),
-              patch('zxic_qmi.ims_relay.subprocess.run', return_value=SimpleNamespace(stdout=proc)),
+              patch('zxic_qmi.ims_relay.subprocess.run', side_effect=device_output(proc)),
               patch('zxic_qmi.ims_relay.subprocess.Popen'),
               patch('zxic_qmi.ims_relay.socket.socket'),
               patch('zxic_qmi.ims_relay.handshake'),
@@ -51,6 +57,30 @@ class IMSRelayTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'one active IMS PDP'):
                 relay.start(1)
 
+    def test_relay_limits_mtu_to_device_interface_and_tunnel_capacity(self):
+        context, = runtime_contexts('+CGCONTRDP: 2,5,"ims","fe80::1234"')
+        definition = SimpleNamespace(cid=2)
+        proc = '20010db8000000000000000000001234 06 40 00 80 wan2\n'
+        for reported, expected in (('1500', 1400), ('1280', 1280)):
+            relay = IMSRelay(MagicMock(), 'serial', '192.0.2.1', '192.0.2.2', 1234)
+            with (self.subTest(mtu=reported),
+                  patch('zxic_qmi.ims_relay.active_runtime_contexts', return_value=[(definition, context)]),
+                  patch('zxic_qmi.ims_relay.subprocess.run', side_effect=device_output(proc, reported)),
+                  patch('zxic_qmi.ims_relay.subprocess.Popen'),
+                  patch('zxic_qmi.ims_relay.socket.socket'),
+                  patch('zxic_qmi.ims_relay.handshake'),
+                  patch('zxic_qmi.qmap_router.os.open', side_effect=OSError('stop before forwarding'))):
+                with self.assertRaisesRegex(OSError, 'stop before forwarding'):
+                    relay.start(1)
+                self.assertEqual(relay.mtu, expected)
+        relay = IMSRelay(MagicMock(), 'serial', '192.0.2.1', '192.0.2.2', 1234)
+        with (patch('zxic_qmi.ims_relay.active_runtime_contexts', return_value=[(definition, context)]),
+              patch('zxic_qmi.ims_relay.subprocess.run', side_effect=device_output(proc, '1200')),
+              patch('zxic_qmi.ims_relay.subprocess.Popen') as popen):
+            with self.assertRaisesRegex(RuntimeError, 'MTU is too small'):
+                relay.start(1)
+            popen.assert_not_called()
+
     def test_selected_profile_disambiguates_active_ims_contexts(self):
         context2, context3 = runtime_contexts(
             '+CGCONTRDP: 2,5,"ims","fe80::1234"\r\n'
@@ -60,7 +90,7 @@ class IMSRelayTests(unittest.TestCase):
         proc = ('20010db8000000000000000000001234 06 40 00 80 wan2\n'
                 '20010db8000000000000000000005678 07 40 00 80 wan3\n')
         with (patch('zxic_qmi.ims_relay.active_runtime_contexts', return_value=contexts),
-              patch('zxic_qmi.ims_relay.subprocess.run', return_value=SimpleNamespace(stdout=proc)),
+              patch('zxic_qmi.ims_relay.subprocess.run', side_effect=device_output(proc)),
               patch('zxic_qmi.ims_relay.subprocess.Popen'),
               patch('zxic_qmi.ims_relay.socket.socket'),
               patch('zxic_qmi.ims_relay.handshake'),
@@ -95,7 +125,7 @@ class IMSRelayTests(unittest.TestCase):
         relays = [IMSRelay(MagicMock(), 'serial', '192.0.2.1', '192.0.2.2', 46001,
                            router_pool=pool, resources=resources) for _ in range(2)]
         with (patch('zxic_qmi.ims_relay.active_runtime_contexts', return_value=contexts),
-              patch('zxic_qmi.ims_relay.subprocess.run', return_value=SimpleNamespace(stdout=proc)) as run,
+              patch('zxic_qmi.ims_relay.subprocess.run', side_effect=device_output(proc)) as run,
               patch('zxic_qmi.ims_relay.subprocess.Popen') as popen,
               patch('zxic_qmi.ims_relay.socket.socket'),
               patch('zxic_qmi.ims_relay.handshake')):
@@ -124,6 +154,8 @@ class IMSRelayTests(unittest.TestCase):
         addresses = '16: wan2    inet 10.23.1.2/30 scope global wan2\n'
         routes = 'Iface Destination Gateway Flags RefCnt Use Metric Mask\n'
         def command(args, **kwargs):
+            if args[-1].endswith('/mtu'):
+                return SimpleNamespace(stdout='1400')
             if args[-5:] == ['ip', '-o', '-4', 'addr', 'show']:
                 return SimpleNamespace(stdout=addresses)
             if args[-1] == '/proc/net/route':
@@ -150,6 +182,8 @@ class IMSRelayTests(unittest.TestCase):
         definition = SimpleNamespace(cid=2)
         relay = IMSRelay(MagicMock(), 'serial', '192.0.2.1', '192.0.2.2', 1234)
         def command(args, **kwargs):
+            if args[-1].endswith('/mtu'):
+                return SimpleNamespace(stdout='1280')
             if args[-5:] == ['ip', '-o', '-4', 'addr', 'show']:
                 return SimpleNamespace(stdout='16: wan2 inet 10.23.1.2/30 scope global wan2\n')
             return SimpleNamespace(stdout='Iface Destination Gateway Flags\n')
@@ -162,6 +196,7 @@ class IMSRelayTests(unittest.TestCase):
             with self.assertRaisesRegex(OSError, 'stop before forwarding'):
                 relay.start(2, cid=2, family=None)
         self.assertEqual(str(relay.local), '10.23.1.2/30')
+        self.assertEqual(relay.mtu, 1280)
 
     def test_automatic_family_does_not_hide_ambiguous_ipv6_addresses(self):
         ipv4, ipv6 = runtime_contexts('+CGCONTRDP: 2,5,"ims","10.23.1.2"\r\n'
@@ -215,7 +250,7 @@ class IMSRelayTests(unittest.TestCase):
         relay = IMSRelay(MagicMock(), 'serial', '192.0.2.1', '192.0.2.2', 1234)
         with (patch('zxic_qmi.ims_relay.active_runtime_contexts', return_value=[(SimpleNamespace(cid=2),
                     runtime_contexts('+CGCONTRDP: 2,6,"ims","fe80::1"')[0])]),
-              patch('zxic_qmi.ims_relay.subprocess.run', return_value=SimpleNamespace(stdout='entry wan2')),
+              patch('zxic_qmi.ims_relay.subprocess.run', side_effect=device_output('entry wan2')),
               patch('zxic_qmi.ims_relay.ipv6_interfaces', return_value=[address]),
               patch('zxic_qmi.ims_relay.subprocess.Popen', return_value=remote),
               patch('zxic_qmi.ims_relay.socket.socket', return_value=udp),

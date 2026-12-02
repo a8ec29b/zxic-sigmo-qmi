@@ -109,6 +109,11 @@ class IMSRelay:
                                     check=True, capture_output=True, text=True, timeout=5).stdout
             if interface in ipv6_default_interfaces(routes):
                 raise RuntimeError('PDP interface carries a default IPv6 route')
+        mtu = subprocess.run(self.adb + ['shell', 'cat', f'/sys/class/net/{interface}/mtu'],
+                             check=True, capture_output=True, text=True, timeout=5).stdout.strip()
+        self.mtu = min(int(mtu), 1400)
+        if self.mtu < (1280 if self.local.version == 6 else 576):
+            raise RuntimeError('PDP interface MTU is too small for the IP family')
         self.context = context
         self.cid = definition.cid
         self.port = self.resources.reserve(self.cid, self.local.ip)
