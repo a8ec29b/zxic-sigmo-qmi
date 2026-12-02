@@ -231,8 +231,14 @@ class UIM:
                     self.channel_clients[values[0][1][0]] = client
                 return values
             if message == 0x3F:
+                channel = _one(tlvs[0x11])
+                if client is not None and self.channel_clients.get(channel) != client:
+                    raise Malformed()
                 return self.close(tlvs)
             if message == 0x3B:
+                channel = _one(tlvs[0x10])
+                if channel and client is not None and self.channel_clients.get(channel) != client:
+                    raise Malformed()
                 return self.send(tlvs)
             raise Unsupported()
 

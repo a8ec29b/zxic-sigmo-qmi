@@ -13,10 +13,10 @@ from zxic_qmi.uim import UIM
 from zxic_qmi.usb_at import ATCommandError, USBAT
 
 
-def request(message, tlvs, transaction=0x1234):
+def request(message, tlvs, transaction=0x1234, client=7):
     payload = b''.join(struct.pack('<BH', tag, len(value)) + value for tag, value in tlvs)
     body = struct.pack('<BHHH', 0, transaction, message, len(payload)) + payload
-    return struct.pack('<BHBBB', 1, len(body) + 5, 0, 0x0B, 7) + body
+    return struct.pack('<BHBBB', 1, len(body) + 5, 0, 0x0B, client) + body
 
 
 def decode_response(frame):
@@ -166,6 +166,29 @@ class UIMTest(unittest.TestCase):
             self.assertEqual(at.commands[-1], 'AT+ZSIM=8,00708001,0')
             self.assertFalse(uim.channels)
             self.assertFalse(uim.channel_clients)
+        finally:
+            uim.shutdown()
+
+    def test_reallocated_channel_rejects_other_client(self):
+        at = FakeAT()
+        uim = UIM(at)
+        opened = [(1, b'\x01'), (0x10, b'\x02\xa0\x00')]
+        close = [(1, b'\x01'), (0x11, b'\x01')]
+        send = [(1, b'\x01'), (0x10, b'\x01'), (2, b'\x04\x00\x00\xc0\x00\x00')]
+        try:
+            translate(request(0x42, opened), uim)
+            translate(request(0x3f, close), uim)
+            translate(request(0x42, opened, client=8), uim)
+            before = list(at.commands)
+            for message, tlvs in ((0x3b, send), (0x3f, close)):
+                response = translate(request(message, tlvs), uim)
+                self.assertEqual(decode_response(response)[2][2], struct.pack('<HH', 1, 1))
+            self.assertEqual(at.commands, before)
+            self.assertEqual(uim.channel_clients, {1: 8})
+            self.assertEqual(decode_response(translate(request(0x3b, send, client=8), uim))[2][2], b'\0' * 4)
+            basic = [(1, b'\x01'), (0x10, b'\x00'), (2, b'\x04\x00\x00\xc0\x00\x00')]
+            self.assertEqual(decode_response(translate(request(0x3b, basic), uim))[2][2], b'\0' * 4)
+            self.assertEqual(decode_response(translate(request(0x3f, close, client=8), uim))[2][2], b'\0' * 4)
         finally:
             uim.shutdown()
 

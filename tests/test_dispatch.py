@@ -143,6 +143,7 @@ class DispatcherTest(unittest.TestCase):
         uim = UIM(at)
         uim.channels.add(1)
         uim.euicc_channels.add(1)
+        uim.channel_clients[1] = 7
         dispatcher = Dispatcher(uim, dms, None, None)
         start = apdu(b'\x80\xe2\x91\x00')
         continuation = apdu(b'\x00\xc0\x00\x00\x00')
@@ -162,6 +163,7 @@ class DispatcherTest(unittest.TestCase):
         uim, dms = UIM(SegmentedAT()), DMS()
         uim.channels.add(1)
         uim.euicc_channels.add(1)
+        uim.channel_clients[1] = 7
         dispatcher = Dispatcher(uim, dms, None, None, clock=lambda: now[0])
         dispatcher.submit(apdu(b'\x80\xe2\x91\x00'))
         self.assertEqual(dispatcher.submit(dms_request(0x2D)), [])
