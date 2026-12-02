@@ -3,6 +3,7 @@ import unittest
 from unittest.mock import patch
 
 from zxic_qmi.direct_pdp import DirectPDPActivator
+from zxic_qmi.usb_at import ATCommandError
 
 
 class AT:
@@ -134,6 +135,36 @@ class DirectPDPTest(unittest.TestCase):
             return AT.at(self.at, command, timeout)
         with patch.object(self.activator, 'device', side_effect=self.device), patch.object(self.at, 'at', side_effect=fail):
             with self.assertRaises(TimeoutError):
+                self.activator.acquire_data('cmhk', family=4)
+            with self.assertRaisesRegex(RuntimeError, 'already recorded'):
+                self.activator.acquire_data('cmhk', family=4)
+
+    def test_rejected_activation_can_be_retried_only_after_confirmed_inactive(self):
+        def reject(command, timeout=None):
+            if command == 'AT+CGACT=1,3':
+                raise ATCommandError('CME ERROR')
+            return AT.at(self.at, command, timeout)
+        with patch.object(self.activator, 'device', side_effect=self.device):
+            with patch.object(self.at, 'at', side_effect=reject):
+                with self.assertRaises(ATCommandError):
+                    self.activator.acquire_data('cmhk', family=4)
+            self.assertEqual(self.activator.pending, set())
+            self.activator.acquire_data('cmhk', family=4)
+            self.activator.release(3, 'wan3', ipaddress.ip_address('10.1.2.3'))
+
+    def test_rejected_activation_with_unknown_activity_remains_pending(self):
+        queries = 0
+        def reject(command, timeout=None):
+            nonlocal queries
+            if command == 'AT+CGACT=1,3':
+                raise ATCommandError('CME ERROR')
+            if command == 'AT+CGACT?':
+                queries += 1
+                if queries == 2:
+                    return 'OK\r\n'
+            return AT.at(self.at, command, timeout)
+        with patch.object(self.activator, 'device', side_effect=self.device), patch.object(self.at, 'at', side_effect=reject):
+            with self.assertRaises(ATCommandError):
                 self.activator.acquire_data('cmhk', family=4)
             with self.assertRaisesRegex(RuntimeError, 'already recorded'):
                 self.activator.acquire_data('cmhk', family=4)

@@ -7,6 +7,7 @@ import time
 
 from .ims_activate import IMSActivator, shared_default_route
 from .pdp import active_runtime_contexts, context_activity, context_definitions
+from .usb_at import ATCommandError
 
 
 class DirectPDPActivator(IMSActivator):
@@ -57,7 +58,12 @@ class DirectPDPActivator(IMSActivator):
             if re.search(r'\bdev\s+' + re.escape(interface) + r'(?:\s|$)', routes):
                 raise RuntimeError('mapped interface already has routes')
         self.pending.add(target)
-        self.at.at(f'AT+CGACT=1,{target}', timeout=25)
+        try:
+            self.at.at(f'AT+CGACT=1,{target}', timeout=25)
+        except ATCommandError:
+            if context_activity(self.at.at('AT+CGACT?')).get(target) is False:
+                self.pending.remove(target)
+            raise
         deadline = time.monotonic() + 15
         while True:
             contexts = [(item, context) for item, context in active_runtime_contexts(self.at, apn)
