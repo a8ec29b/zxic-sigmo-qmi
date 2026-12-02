@@ -5,10 +5,30 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from zxic_qmi.l3_relay import Heartbeat, forward_once, forward_qmap_once, handshake
+from zxic_qmi.l3_relay import Heartbeat, RelayChannelError, forward_once, forward_qmap_once, handshake
 
 
 class L3RelayTest(unittest.TestCase):
+    def test_udp_send_error_identifies_affected_channel(self):
+        local = ipaddress.ip_address('2001:db8::1')
+        remote = ipaddress.ip_address('2001:db8::2')
+        data, kernel = socket.socketpair(type=socket.SOCK_DGRAM)
+        udp, device = socket.socketpair(type=socket.SOCK_DGRAM)
+        for sock in (data, kernel, udp, device):
+            self.addCleanup(sock.close)
+
+        class FailedSocket:
+            def fileno(self):
+                return udp.fileno()
+            def send(self, packet):
+                raise ConnectionRefusedError('unreachable')
+
+        packet = b'\x60\0\0\0\0\x03\x11\x40' + local.packed + remote.packed + b'abc'
+        kernel.send(b'\0\x02' + len(packet).to_bytes(2, 'big') + packet)
+        with self.assertRaises(RelayChannelError) as raised:
+            forward_qmap_once(data.fileno(), {(2, 6): (FailedSocket(), local, None)}, 1)
+        self.assertEqual(raised.exception.key, (2, 6))
+
     def test_ipv4_forwarding_validates_source_destination_and_length(self):
         local = ipaddress.IPv4Address('192.0.2.1')
         remote = ipaddress.IPv4Address('198.51.100.2')

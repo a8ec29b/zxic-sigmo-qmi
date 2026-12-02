@@ -6,9 +6,42 @@ import unittest
 from unittest.mock import patch
 
 from zxic_qmi.qmap_router import QmapRouter, QmapRouterPool
+from zxic_qmi.l3_relay import RelayChannelError, forward_qmap_once
 
 
 class QmapRouterTest(unittest.TestCase):
+    def test_one_failed_udp_channel_does_not_stop_other_channels(self):
+        data, kernel = socket.socketpair(type=socket.SOCK_DGRAM)
+        first, device1 = socket.socketpair(type=socket.SOCK_DGRAM)
+        second, device2 = socket.socketpair(type=socket.SOCK_DGRAM)
+        for sock in (data, kernel, first, device1, second, device2):
+            self.addCleanup(sock.close)
+            sock.settimeout(1)
+        failed = threading.Event()
+        allow_failure = threading.Event()
+        address1 = ipaddress.ip_address('2001:db8::1')
+        address2 = ipaddress.ip_address('2001:db8::2')
+        remote = ipaddress.ip_address('2001:db8::3')
+
+        def forward(fd, channels, timeout):
+            if allow_failure.is_set() and (2, 6) in channels:
+                raise RelayChannelError((2, 6), OSError('UDP unreachable'))
+            return forward_qmap_once(fd, channels, timeout)
+
+        with patch('zxic_qmi.qmap_router.forward_qmap_once', side_effect=forward):
+            router = QmapRouter(data.fileno())
+            try:
+                router.add(2, address1, first, None, lambda *_: None, lambda _: failed.set())
+                router.add(3, address2, second, None, lambda *_: None, lambda _: self.fail('other channel failed'))
+                allow_failure.set()
+                self.assertTrue(failed.wait(1))
+                packet = b'\x60\0\0\0\0\x03\x11\x40' + address2.packed + remote.packed + b'abc'
+                kernel.send(b'\0\x03' + len(packet).to_bytes(2, 'big') + packet)
+                self.assertEqual(device2.recv(1500), packet)
+                self.assertIsNone(router.error)
+            finally:
+                router.close()
+
     def test_shared_data_fd_and_independent_channel_removal(self):
         data, kernel = socket.socketpair(type=socket.SOCK_DGRAM)
         first, device1 = socket.socketpair(type=socket.SOCK_DGRAM)
@@ -107,6 +140,28 @@ class QmapRouterTest(unittest.TestCase):
             finally:
                 pool.remove(2, 6)
                 pool.remove(3, 6)
+
+    def test_failed_channel_cannot_be_reused_until_its_session_is_removed(self):
+        data, kernel = socket.socketpair(type=socket.SOCK_DGRAM)
+        one, device = socket.socketpair(type=socket.SOCK_DGRAM)
+        for sock in (data, kernel, one, device):
+            self.addCleanup(sock.close)
+        pool = QmapRouterPool('/test/data')
+        addr = ipaddress.ip_address('2001:db8::1')
+        failed = threading.Event()
+
+        def forward(fd, channels, timeout):
+            raise RelayChannelError((2, 6), OSError('UDP unreachable'))
+
+        with patch('zxic_qmi.qmap_router.os.open', return_value=os.dup(data.fileno())), \
+             patch('zxic_qmi.qmap_router.forward_qmap_once', side_effect=forward):
+            pool.add(2, addr, one, None, lambda *_: None, lambda _: failed.set())
+            try:
+                self.assertTrue(failed.wait(1))
+                with self.assertRaises(ValueError):
+                    pool.add(2, addr, one, None, lambda *_: None, lambda _: None)
+            finally:
+                pool.remove(2, 6)
 
 
 if __name__ == '__main__':

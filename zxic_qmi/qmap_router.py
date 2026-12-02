@@ -3,7 +3,7 @@ import logging
 import os
 import threading
 
-from .l3_relay import forward_qmap_once
+from .l3_relay import RelayChannelError, forward_qmap_once
 
 
 class QmapRouter:
@@ -39,6 +39,10 @@ class QmapRouter:
                     entries = {key: item[:3] for key, item in self.channels.items()}
                     try:
                         counts = forward_qmap_once(self.data_fd, entries, 0.05)
+                    except RelayChannelError as error:
+                        logging.warning('QMAP relay channel %s stopped: %s', error.key, error)
+                        self.channels.pop(error.key)[4](error)
+                        continue
                     except (OSError, ValueError) as error:
                         self.error = error
                         logging.warning('QMAP router stopped: %s', error)
@@ -68,6 +72,8 @@ class QmapRouterPool:
     def add(self, mux, address, udp, on_ack, on_traffic, on_error):
         key = mux, address.version
         with self.lock:
+            if key in self.keys:
+                raise ValueError('QMAP channel already registered')
             if self.router is None:
                 self.fd = os.open(self.path, os.O_RDWR)
                 self.router = QmapRouter(self.fd)

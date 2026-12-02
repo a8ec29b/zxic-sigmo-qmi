@@ -7,6 +7,12 @@ import socket
 import time
 
 
+class RelayChannelError(OSError):
+    def __init__(self, key, error):
+        super().__init__(str(error))
+        self.key = key
+
+
 def matches_ipv6(packet, address, outgoing):
     if len(packet) < 40 or len(packet) > 1400 or packet[0] >> 4 != 6:
         return False
@@ -52,14 +58,20 @@ def forward_qmap_once(data_fd, channels, timeout=None):
             if key in channels:
                 udp, address, _ack = channels[key]
                 if matches_ip(packet, address, True):
-                    udp.send(packet)
+                    try:
+                        udp.send(packet)
+                    except OSError as error:
+                        raise RelayChannelError(key, error) from error
                     counts[key] = (len(packet), 0)
     for udp in readable:
         if udp == data_fd:
             continue
         key = sockets[udp]
         _udp, address, on_ack = channels[key]
-        packet = udp.recv(1500)
+        try:
+            packet = udp.recv(1500)
+        except OSError as error:
+            raise RelayChannelError(key, error) from error
         if on_ack and packet == b'ZXIC1' + address.packed:
             on_ack()
         elif matches_ip(packet, address, False):
