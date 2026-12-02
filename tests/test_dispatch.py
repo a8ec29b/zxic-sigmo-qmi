@@ -1,6 +1,7 @@
 import struct
 import threading
 import unittest
+from unittest.mock import Mock
 
 from test_dms import dms_request, decode_response
 from test_uim import FakeAT, request
@@ -64,6 +65,8 @@ class DispatcherTest(unittest.TestCase):
         wds, dms, uim = WDS(), DMS(), UIMStub()
         control = Control(wds=wds)
         control.clients[1].add(1)
+        control.clients[2].add(1)
+        control.clients[11].add(7)
         dispatcher = Dispatcher(uim, dms, control, None, wds=wds)
         body = struct.pack('<BHHH', 0, 7, 0x20, 0)
         start = struct.pack('<BHBBB', 1, len(body) + 5, 0, 1, 1) + body
@@ -99,6 +102,41 @@ class DispatcherTest(unittest.TestCase):
             self.assertEqual(dispatcher.submit(b'\x00'), [])
         self.assertEqual(len(dispatcher.submit(dms_request(0x2D))), 1)
         self.assertEqual(dms.calls, [0x2D])
+
+    def test_released_client_cannot_issue_service_requests(self):
+        dms = DMS()
+        control = Control()
+        dispatcher = Dispatcher(None, dms, control, None)
+        frame = dms_request(0x2D)
+        reply, = dispatcher.submit(frame)
+        self.assertEqual(decode_response(reply)[2][2], struct.pack('<HH', 1, 7))
+        self.assertEqual(dms.calls, [])
+        control.request(0x22, {1: b'\x02'})
+        reply, = dispatcher.submit(frame)
+        self.assertEqual(decode_response(reply)[2][2], b'\0' * 4)
+        control.request(0x23, {1: b'\x02\x01'})
+        reply, = dispatcher.submit(frame)
+        self.assertEqual(decode_response(reply)[2][2], struct.pack('<HH', 1, 7))
+        self.assertEqual(dms.calls, [0x2D])
+
+    def test_unallocated_async_clients_are_rejected_before_dispatch(self):
+        wds, voice = Mock(), Mock()
+        voice.poll.side_effect = lambda: []
+        scan = Mock(request=None)
+        scan.poll.side_effect = lambda: []
+        control = Control(wds=wds, voice=voice)
+        dispatcher = Dispatcher(None, None, control, None, wds=wds, voice=voice, scan=scan)
+        try:
+            for service, message in ((1, 0x20), (3, 0x33), (9, 0x20)):
+                body = struct.pack('<BHHH', 0, 1, message, 0)
+                frame = struct.pack('<BHBBB', 1, len(body) + 5, 0, service, 1) + body
+                reply, = dispatcher.submit(frame)
+                self.assertEqual(decode_response(reply)[2][2], struct.pack('<HH', 1, 7))
+            wds.request.assert_not_called()
+            voice.request.assert_not_called()
+            scan.start.assert_not_called()
+        finally:
+            dispatcher.shutdown()
 
     def test_euicc_response_segments_are_not_interrupted_by_dms(self):
         at, dms = SegmentedAT(), DMS()

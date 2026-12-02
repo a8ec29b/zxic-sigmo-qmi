@@ -82,6 +82,10 @@ class Dispatcher:
             if index is None:
                 break
             frame, req = self.queue.pop(index)
+            if (self.control is not None and req.service in self.control.clients and
+                    req.client not in self.control.clients[req.service]):
+                replies.append(req.response(error=7))
+                continue
             is_wds_close = (req.service == 0 and req.message == 0x23 and
                             req.tlvs.get(1, b'')[:1] == b'\x01')
             if self.wds_executor is not None and ((req.service == 1 and req.message in (0x20, 0x21)) or is_wds_close):
