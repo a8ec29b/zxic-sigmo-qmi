@@ -596,10 +596,15 @@ class UIM:
             raise Malformed()
         response = self._exchange(0, b'\x00\x70\x00\x00\x01')
         if response[-2:] != b'\x90\x00' or len(response) != 3:
-            raise RuntimeError('MANAGE CHANNEL failed')
+            raise RuntimeError(f'MANAGE CHANNEL failed: {response.hex().upper()}, tracked={sorted(self.channels)}')
         channel = response[0]
-        if not 1 <= channel <= 3 or channel in self.channels:
-            raise RuntimeError('MANAGE CHANNEL returned an unexpected channel')
+        if not 1 <= channel <= 3:
+            raise RuntimeError(f'MANAGE CHANNEL returned channel {channel}, tracked={sorted(self.channels)}')
+        if channel in self.channels:
+            # The card reallocated an ID that we still associate with an older
+            # session. Close the new allocation before dropping that stale ID.
+            self.close({0x11: bytes([channel])})
+            raise RuntimeError(f'MANAGE CHANNEL reallocated stale channel {channel}')
         self.channels.add(channel)
         try:
             command = b'\x00\xa4\x04\x00' + bytes([len(aid)]) + aid + b'\x00'

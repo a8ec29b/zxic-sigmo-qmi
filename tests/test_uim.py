@@ -437,6 +437,20 @@ class UIMTest(unittest.TestCase):
         self.assertEqual(decode_response(closed)[2][2], b'\0\0\0\0')
         self.assertFalse(uim.channels)
 
+    def test_reallocated_stale_channel_is_closed_before_next_open(self):
+        at = FakeAT()
+        uim = UIM(at)
+        uim.channels.add(1)
+        uim.euicc_channels.add(1)
+        with self.assertRaisesRegex(RuntimeError, 'reallocated stale channel 1'):
+            uim.open({0x10: b'\x02\xa0\x00'})
+        self.assertEqual(at.commands[-1], 'AT+ZSIM=8,00708001,0')
+        self.assertFalse(uim.channels)
+        self.assertFalse(uim.euicc_channels)
+        self.assertEqual(uim.open({0x10: b'\x02\xa0\x00'})[0][1], b'\x01')
+        uim.close({0x11: b'\x01'})
+        uim.shutdown()
+
     def test_euicc_proactive_status_preserves_result_data(self):
         class ProactiveAT(FakeAT):
             def at(self, command):
