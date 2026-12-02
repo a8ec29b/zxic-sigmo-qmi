@@ -39,7 +39,7 @@ class DirectPDPTest(unittest.TestCase):
     def device(self, *args):
         self.actions.append(args)
         if args == ('ip', '-o', 'link', 'show', 'wan3'):
-            return '7: wan3: <BROADCAST,MULTICAST,NOARP> state DOWN'
+            return '7: wan3: <BROADCAST,MULTICAST,NOARP' + (',UP' if self.up else '') + '> state DOWN'
         if args == ('ip', '-o', 'addr', 'show', 'dev', 'wan3'):
             return '7: wan3 inet 10.1.2.3/24 scope global wan3' if self.address else '7: wan3'
         if args[1:4] == ('-4', 'route', 'show') or args[1:4] == ('-6', 'route', 'show'):
@@ -75,6 +75,49 @@ class DirectPDPTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'shared default'):
                 self.activator.release(3, 'wan3', ipaddress.ip_address('10.1.2.3'))
         self.assertTrue(self.at.active and self.address)
+
+    def test_address_timeout_after_success_is_cleaned(self):
+        import subprocess
+        def fail_after_add(*args):
+            result = self.device(*args)
+            if args[:3] == ('ip', 'addr', 'add'):
+                raise subprocess.TimeoutExpired('adb', 8)
+            return result
+        with patch.object(self.activator, 'device', side_effect=fail_after_add):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                self.activator.acquire_data('cmhk', family=4)
+        self.assertFalse(self.address or self.up or self.at.active)
+        self.assertEqual(self.activator.created, {})
+        self.assertEqual(self.activator.pending, set())
+
+    def test_link_timeout_after_success_is_cleaned(self):
+        import subprocess
+        def fail_after_up(*args):
+            result = self.device(*args)
+            if args == ('ip', 'link', 'set', 'wan3', 'up'):
+                raise subprocess.TimeoutExpired('adb', 8)
+            return result
+        with patch.object(self.activator, 'device', side_effect=fail_after_up):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                self.activator.acquire_data('cmhk', family=4)
+        self.assertFalse(self.address or self.up or self.at.active)
+        self.assertEqual(self.activator.created, {})
+
+    def test_deactivation_timeout_can_be_verified_and_cleanup_retried(self):
+        def fail_after_deactivation(command, timeout=None):
+            result = AT.at(self.at, command, timeout)
+            if command == 'AT+CGACT=0,3':
+                raise TimeoutError('response lost')
+            return result
+        with patch.object(self.activator, 'device', side_effect=self.device):
+            self.activator.acquire_data('cmhk', family=4)
+            with patch.object(self.at, 'at', side_effect=fail_after_deactivation):
+                with self.assertRaises(TimeoutError):
+                    self.activator.release(3, 'wan3', ipaddress.ip_address('10.1.2.3'))
+            self.activator.release(3, 'wan3', ipaddress.ip_address('10.1.2.3'))
+        self.assertFalse(self.address or self.up or self.at.active)
+        self.assertEqual(self.activator.created, {})
+        self.assertEqual(self.at.commands.count('AT+CGACT=0,3'), 1)
 
     def test_unknown_activation_result_is_not_retried(self):
         def fail(command, timeout=None):

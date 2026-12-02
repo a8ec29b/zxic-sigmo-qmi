@@ -69,13 +69,12 @@ class DirectPDPActivator(IMSActivator):
             time.sleep(1)
         address = contexts[0][1].local
         self.created[target] = self.identity(contexts)
-        self.configured[target] = (interface, address, False)
+        self.configured[target] = (interface, address)
         try:
             self.device('ip', 'addr', 'add', f'{address}/{self.prefix}', 'dev', interface)
-            self.configured[target] = (interface, address, True)
             self.device('ip', 'link', 'set', interface, 'up')
         except (OSError, subprocess.SubprocessError):
-            # A failed ADB operation can have taken effect; retain ownership for manual recovery.
+            self.release_reservation_safely(target, contexts)
             raise
         self.pending.remove(target)
         return contexts
@@ -83,7 +82,7 @@ class DirectPDPActivator(IMSActivator):
     def release_reservation_safely(self, cid, contexts):
         if cid not in self.configured:
             return False
-        interface, address, _ = self.configured[cid]
+        interface, address = self.configured[cid]
         try:
             self.release(cid, interface, address)
         except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as error:
@@ -94,13 +93,17 @@ class DirectPDPActivator(IMSActivator):
     def release(self, cid, interface, address):
         if cid not in self.created:
             return
-        stored_interface, stored_address, added = self.configured[cid]
-        if interface != stored_interface or address != stored_address or not added:
+        stored_interface, stored_address = self.configured[cid]
+        if interface != stored_interface or address != stored_address:
             raise RuntimeError('direct PDP interface ownership is uncertain')
-        contexts = [(item, context) for item, context in active_runtime_contexts(self.at, None)
-                    if item.cid == cid]
-        if not self.created[cid].issubset(self.identity(contexts)):
-            raise RuntimeError('direct PDP changed since activation')
+        active = context_activity(self.at.at('AT+CGACT?')).get(cid)
+        if active is None:
+            raise RuntimeError('direct PDP activity is unknown')
+        if active:
+            contexts = [(item, context) for item, context in active_runtime_contexts(self.at, None)
+                        if item.cid == cid]
+            if not self.created[cid].issubset(self.identity(contexts)):
+                raise RuntimeError('direct PDP changed since activation')
         for version in ('-4', '-6'):
             routes = self.device('ip', version, 'route', 'show', 'table', 'all')
             rules = self.device('ip', version, 'rule', 'show')
@@ -109,13 +112,20 @@ class DirectPDPActivator(IMSActivator):
         addresses = self.device('ip', '-o', 'addr', 'show', 'dev', interface)
         ipv4 = re.findall(r'\binet\s+(\S+)', addresses)
         ipv6 = re.findall(r'\binet6\s+(\S+)', addresses)
-        if ipv4 != [f'{address}/{self.prefix}'] or any(not ipaddress.IPv6Interface(a).ip.is_link_local for a in ipv6):
+        if ipv4 not in ([], [f'{address}/{self.prefix}']) or any(not ipaddress.IPv6Interface(a).ip.is_link_local for a in ipv6):
             raise RuntimeError('direct PDP interface addresses changed')
-        self.device('ip', 'addr', 'del', f'{address}/{self.prefix}', 'dev', interface)
-        self.device('ip', 'link', 'set', interface, 'down')
-        self.at.at(f'AT+CGACT=0,{cid}', timeout=25)
-        if context_activity(self.at.at('AT+CGACT?')).get(cid) is not False:
-            raise RuntimeError('direct PDP deactivation was not confirmed')
+        if ipv4:
+            self.device('ip', 'addr', 'del', f'{address}/{self.prefix}', 'dev', interface)
+        link = self.device('ip', '-o', 'link', 'show', interface)
+        match = re.search(r'<([^>]*)>', link)
+        if not match:
+            raise RuntimeError('direct PDP interface state is unknown')
+        if 'UP' in match.group(1).split(','):
+            self.device('ip', 'link', 'set', interface, 'down')
+        if active:
+            self.at.at(f'AT+CGACT=0,{cid}', timeout=25)
+            if context_activity(self.at.at('AT+CGACT?')).get(cid) is not False:
+                raise RuntimeError('direct PDP deactivation was not confirmed')
         del self.configured[cid]
         del self.created[cid]
         self.pending.discard(cid)

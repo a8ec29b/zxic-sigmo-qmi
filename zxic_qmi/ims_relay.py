@@ -92,44 +92,47 @@ class IMSRelay:
               not any(context.local is not None for _, context in contexts)):
             contexts = self.activator.acquire_data(apn, cid, family)
             activated_data = True
-        if len({definition.cid for definition, _ in contexts}) != 1:
-            raise RuntimeError('expected one active IMS PDP')
-        if family not in (None, 4, 6):
-            raise ValueError('invalid IP family')
-        matches = []
-        for candidate in ((6, 4) if family is None else (family,)):
-            if not any(context.local is not None and context.local.version == candidate
-                       for _, context in contexts):
-                continue
-            if candidate == 6:
-                deadline = time.monotonic() + 10 if activated_data else None
-                while True:
-                    proc = subprocess.run(self.adb + ['shell', 'cat', '/proc/net/if_inet6'], check=True,
-                                          capture_output=True, text=True, timeout=5).stdout
-                    names = {line.split()[-1] for line in proc.splitlines() if line.split()}
+        try:
+            if len({definition.cid for definition, _ in contexts}) != 1:
+                raise RuntimeError('expected one active IMS PDP')
+            if family not in (None, 4, 6):
+                raise ValueError('invalid IP family')
+            matches = []
+            for candidate in ((6, 4) if family is None else (family,)):
+                if not any(context.local is not None and context.local.version == candidate
+                           for _, context in contexts):
+                    continue
+                if candidate == 6:
+                    deadline = time.monotonic() + 10 if activated_data else None
+                    while True:
+                        proc = subprocess.run(self.adb + ['shell', 'cat', '/proc/net/if_inet6'], check=True,
+                                              capture_output=True, text=True, timeout=5).stdout
+                        names = {line.split()[-1] for line in proc.splitlines() if line.split()}
+                        matches = [(definition, context, name, address)
+                                   for definition, context in contexts for name in names
+                                   for address in ipv6_interfaces(context, name, proc)]
+                        if matches or deadline is None or time.monotonic() >= deadline:
+                            break
+                        time.sleep(1)
+                else:
+                    addresses = subprocess.run(self.adb + ['shell', 'ip', '-o', '-4', 'addr', 'show'],
+                                               check=True, capture_output=True, text=True, timeout=5).stdout
+                    routes = subprocess.run(self.adb + ['shell', 'cat', '/proc/net/route'],
+                                            check=True, capture_output=True, text=True, timeout=5).stdout
                     matches = [(definition, context, name, address)
-                               for definition, context in contexts for name in names
-                               for address in ipv6_interfaces(context, name, proc)]
-                    if matches or deadline is None or time.monotonic() >= deadline:
-                        break
-                    time.sleep(1)
-            else:
-                addresses = subprocess.run(self.adb + ['shell', 'ip', '-o', '-4', 'addr', 'show'],
-                                           check=True, capture_output=True, text=True, timeout=5).stdout
-                routes = subprocess.run(self.adb + ['shell', 'cat', '/proc/net/route'],
-                                        check=True, capture_output=True, text=True, timeout=5).stdout
-                matches = [(definition, context, name, address)
-                           for definition, context in contexts
-                           if (match := ipv4_interface(context, addresses, routes)) is not None
-                           for name, address in [match]]
-            if len(matches) > 1:
+                               for definition, context in contexts
+                               if (match := ipv4_interface(context, addresses, routes)) is not None
+                               for name, address in [match]]
+                if len(matches) > 1:
+                    raise RuntimeError('cannot uniquely match IMS PDP to device interface')
+                if matches:
+                    break
+            if not matches:
                 raise RuntimeError('cannot uniquely match IMS PDP to device interface')
-            if matches:
-                break
-        if not matches:
-            if activated_data:
+        except Exception:
+            if activated_data and contexts:
                 self.activator.release_reservation_safely(contexts[0][0].cid, contexts)
-            raise RuntimeError('cannot uniquely match IMS PDP to device interface')
+            raise
         definition, context, interface, self.local = matches[0]
         self.interface = interface
         self.context = context
