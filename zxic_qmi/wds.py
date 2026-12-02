@@ -415,8 +415,10 @@ class WDS:
             if family == 6:
                 values.append((0x26, ipaddress.IPv6Address('fe80::1').packed + b'\x80'))
             elif not any(tag == 0x20 for tag, _ in values):
-                # Raw IP has no Ethernet next hop; this is the virtual peer.
-                values.append((0x20, ipaddress.IPv4Address('169.254.255.254').packed[::-1]))
+                # Raw IP uses a virtual point-to-point peer, not a carrier gateway.
+                peer = ipaddress.IPv4Address(int(address.ip) ^ 1)
+                values = [(tag, value) for tag, value in values if tag != 0x21]
+                values.extend(((0x20, peer.packed[::-1]), (0x21, b'\xfe\xff\xff\xff')))
             return values + [(0x29, struct.pack('<I', relay.mtu)), (0x2B, bytes([family]))]
         if message == 0xA2:
             if client in self.sessions:

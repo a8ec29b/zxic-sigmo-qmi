@@ -448,7 +448,9 @@ class WDSTest(unittest.TestCase):
         relay = type('Relay', (), {'running': True, 'mtu': 1400, 'statistics': (0, 0, 0, 0)})()
         wds = WDS(NoGatewayAT())
         wds.sessions[1] = (1, relay, context, ipaddress.IPv4Interface('10.23.1.2/32'))
-        self.assertEqual(dict(wds.request(1, 0x2D, {}))[0x20], bytes([254, 255, 254, 169]))
+        settings = dict(wds.request(1, 0x2D, {}))
+        self.assertEqual(settings[0x20], ipaddress.IPv4Address('10.23.1.3').packed[::-1])
+        self.assertEqual(settings[0x21], ipaddress.IPv4Address('255.255.255.254').packed[::-1])
 
     def test_shared_ipv4_reports_virtual_address_but_tracks_real_pdp(self):
         class SharedAT(AT):
