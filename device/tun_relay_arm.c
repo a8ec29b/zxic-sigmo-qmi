@@ -76,7 +76,7 @@ __attribute__((used, noreturn)) static void run(unsigned long *stack) {
     struct sockaddr_in local = {2, {0}, {0}, {0}}, peer, last_peer;
     struct pollfd fds[2]; unsigned char buf[1500], ims_ip[16], peer_ip[4]; unsigned int size;
     int ready = 0, port, address_size; unsigned long last_contact = 0;
-    if (*stack != 6) finish(10);
+    if (*stack != 7) finish(10);
     for (int i = 0; argv[1][i]; i++) {
         if (i >= 15) finish(10);
         req.name[i] = argv[1][i];
@@ -87,7 +87,7 @@ __attribute__((used, noreturn)) static void run(unsigned long *stack) {
         !ipv4(argv[4], peer_ip) || !address_size) finish(10);
     if (address_size != 4) finish(10);
     local.port[0] = port >> 8; local.port[1] = port;
-    long udp = call(281, 2, 2, 0, 0, 0, 0), packet = call(5, (long)"/tmp/zxic-net-tun", 2, 0, 0, 0, 0);
+    long udp = call(281, 2, 2, 0, 0, 0, 0), packet = call(5, (long)argv[6], 2, 0, 0, 0, 0);
     if (udp < 0) finish(11);
     if (packet < 0) finish(12);
     req.index = 0x1001; /* IFF_TUN | IFF_NO_PI */
@@ -103,6 +103,7 @@ __attribute__((used, noreturn)) static void run(unsigned long *stack) {
             if (n < 0) finish(5);
             if (!equal(peer.ip, peer_ip, 4)) continue;
             if (n == 5 + address_size && equal(buf, (const unsigned char *)"ZXIC1", 5) && equal(buf + 5, ims_ip, address_size)) {
+                if (call(54, udp, 0x8913, (long)&req, 0, 0, 0) < 0 || !(req.index & 1)) continue;
                 last_peer = peer; last_contact = monotonic_seconds(); ready = 1;
                 if (call(290, udp, (long)buf, n, 0, (long)&peer, sizeof(peer)) != n) finish(5);
                 continue;

@@ -2,6 +2,7 @@
 import socket
 import struct
 import subprocess
+from pathlib import Path
 
 
 def checksum(data):
@@ -14,26 +15,28 @@ def checksum(data):
 
 
 remote = '''set -e
-test ! -e /tmp/zxic-net-tun
-mknod /tmp/zxic-net-tun c 10 200
-chmod 600 /tmp/zxic-net-tun
-trap 'kill "$pid" 2>/dev/null || :; rm -f /tmp/zxic-net-tun /tmp/zxic-tun-relay-arm' EXIT
-/tmp/zxic-tun-relay-arm zxicprobe 192.168.0.1 46999 192.168.0.100 c6120002 &
+trap 'kill "$pid" 2>/dev/null || :; wait "$pid" 2>/dev/null || :; rm -f /tmp/zxic-tun-relay-arm /tmp/zxic-tun-relay-run.sh' EXIT
+sh /tmp/zxic-tun-relay-run.sh /tmp/zxic-tun-relay-arm zxicprobe wan1 192.168.0.1 46999 192.168.0.100 198.18.0.2 198.18.0.1 1400 &
 pid=$!
-sleep 1
-ip link set zxicprobe up
-ip addr add 198.18.0.1 peer 198.18.0.2 dev zxicprobe
+while ! ip link show zxicprobe 2>/dev/null | grep -q 'UP,'; do
+    kill -0 "$pid"
+    sleep 0.1
+done
 echo ZXIC_READY
 wait "$pid"
 '''
 subprocess.run(['adb', '-s', '1234567890ABCDEF', 'push', '/tmp/zxic-tun-relay-arm',
                 '/tmp/zxic-tun-relay-arm'], check=True, stdout=subprocess.DEVNULL)
+runner = Path(__file__).resolve().parents[1] / 'device/tun_relay_run.sh'
+subprocess.run(['adb', '-s', '1234567890ABCDEF', 'push', str(runner),
+                '/tmp/zxic-tun-relay-run.sh'], check=True, stdout=subprocess.DEVNULL)
 proc = subprocess.Popen(['adb', '-s', '1234567890ABCDEF', 'shell', remote],
                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 try:
     line = proc.stdout.readline().strip()
     if line != 'ZXIC_READY':
-        raise RuntimeError(f'device setup failed: {line}')
+        remainder = proc.stdout.read().strip()
+        raise RuntimeError(f'device setup failed: {line}\n{remainder}')
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.bind(('192.168.0.100', 0))
         sock.settimeout(5)
