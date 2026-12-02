@@ -43,6 +43,16 @@ class ControlTest(unittest.TestCase):
         result = values(translate(ctl_request(0x22, [(1, b'\x05')]), None, control=ctl))
         self.assertEqual(result[2], struct.pack('<HH', 1, 94))
 
+    def test_client_exhaustion_and_release_of_unknown_client_use_qmi_errors(self):
+        ctl = Control()
+        ctl.clients[2].update(range(1, 256))
+        exhausted = values(translate(ctl_request(0x22, [(1, b'\x02')]), None, control=ctl))
+        self.assertEqual(exhausted[2], struct.pack('<HH', 1, 5))
+        invalid = values(translate(ctl_request(0x23, [(1, b'\x03\x01')]), None, control=ctl))
+        self.assertEqual(invalid[2], struct.pack('<HH', 1, 7))
+        malformed = values(translate(ctl_request(0x23, [(1, b'\x02')]), None, control=ctl))
+        self.assertEqual(malformed[2], struct.pack('<HH', 1, 1))
+
     def test_retained_wds_session_reserves_released_client_id(self):
         wds = WDS(None)
         ctl = Control(wds=wds)

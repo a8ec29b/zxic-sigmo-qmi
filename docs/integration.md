@@ -68,6 +68,8 @@ QMI WDS 客户端释放时，如果转发器未能关闭，桥接保留会话以
 
 调度器在处理受支持服务的请求前核对客户端编号；未分配或已释放的编号返回 QMI InvalidClientId，不再执行对应操作。该校验包含异步 WDS、网络扫描和 USSD 路径，并已通过模拟请求验证。
 
+CTL 分配客户端编号耗尽时返回 QMI ClientIdsExhausted；释放不存在的客户端返回 InvalidClientId，格式错误仍返回 InvalidArgument。错误码已按 wwan-go 的处理路径做模拟验证。
+
 2026-11-30 再次读取当前 LTE 服务小区时，`CESQ` 的 RSRQ、RSRP 编码为 26、53，`ZEMSCIQ` 对应值也为 26、53；`ZEPCG` 最后一项为 11。`CLAC` 不受支持，`ZEMSCIQ=?` 和 `ZEPCG=?` 只返回 OK，未给出字段说明。Sigmo 使用的 wwan-go 对 LTE 信号聚合中的 RSSI、RSRQ、RSRP 和 SNR 全部标记为已知，并取 RSSI、RSRP 或 RSCP 中最大值计算信号质量；仍没有足够证据填写 RSSI 和 SNR，因此不能声称 LTE 信号显示已解决。
 
 棒子的 `zte_ufi` 进程会处理并删除基带短信，原厂数据库可能成为短信接收的实际来源。现有 ZXW-Sigmo 的管理接口可以读取和删除原厂数据库中的短信；但其文本记录与 WMS 所需原始 PDU 并不天然等价，长短信、编码、状态及转移确认均需进一步核对。不能在新通路可靠工作之前停止接收方或清空短信。

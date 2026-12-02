@@ -4,6 +4,11 @@ import struct
 from .uim import Malformed, Unsupported, _one
 
 
+class ControlError(Exception):
+    def __init__(self, code):
+        self.code = code
+
+
 class Control:
     def __init__(self, cat=None, wms=None, voice=None, wds=None, wda=None, uim=None, nas=None):
         self.clients = {2: set(), 3: set(), 11: set()}
@@ -37,11 +42,13 @@ class Control:
                         (service != 1 or not self.wds.client_in_use(client))):
                     self.clients[service].add(client)
                     return [(1, bytes([service, client]))]
-            raise RuntimeError('QMI client IDs exhausted')
+            raise ControlError(5)
         if message == 0x23:
             value = tlvs[1]
-            if len(value) != 2 or value[0] not in self.clients or value[1] not in self.clients[value[0]]:
+            if len(value) != 2 or value[0] not in self.clients:
                 raise Malformed()
+            if value[1] not in self.clients[value[0]]:
+                raise ControlError(7)
             if value[0] == 3 and self.nas is not None:
                 self.nas.release(value[1])
             if value[0] == 11 and self.uim is not None:
