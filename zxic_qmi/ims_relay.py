@@ -6,6 +6,7 @@ import shlex
 import socket
 import subprocess
 import threading
+import time
 
 from .l3_relay import Heartbeat, handshake
 from .qmap_router import QmapRouterPool
@@ -80,6 +81,7 @@ class IMSRelay:
         if self.shared_network and apn.casefold() != 'ims' and family == 4:
             return self.start_shared_ipv4(mux, cid, apn)
         contexts = active_runtime_contexts(self.at, apn)
+        activated_data = False
         if cid is not None:
             contexts = [(definition, context) for definition, context in contexts if definition.cid == cid]
         if (self.activator is not None and apn.casefold() == 'ims' and
@@ -88,9 +90,8 @@ class IMSRelay:
         elif (self.activator is not None and apn.casefold() != 'ims' and
               hasattr(self.activator, 'acquire_data') and
               not any(context.local is not None for _, context in contexts)):
-            if family != 4:
-                raise RuntimeError('automatic data PDP activation currently requires IPv4')
-            contexts = self.activator.acquire_data(apn, cid)
+            contexts = self.activator.acquire_data(apn, cid, family)
+            activated_data = True
         if len({definition.cid for definition, _ in contexts}) != 1:
             raise RuntimeError('expected one active IMS PDP')
         if family not in (None, 4, 6):
@@ -101,12 +102,17 @@ class IMSRelay:
                        for _, context in contexts):
                 continue
             if candidate == 6:
-                proc = subprocess.run(self.adb + ['shell', 'cat', '/proc/net/if_inet6'], check=True,
-                                      capture_output=True, text=True, timeout=5).stdout
-                names = {line.split()[-1] for line in proc.splitlines() if line.split()}
-                matches = [(definition, context, name, address)
-                           for definition, context in contexts for name in names
-                           for address in ipv6_interfaces(context, name, proc)]
+                deadline = time.monotonic() + 10 if activated_data else None
+                while True:
+                    proc = subprocess.run(self.adb + ['shell', 'cat', '/proc/net/if_inet6'], check=True,
+                                          capture_output=True, text=True, timeout=5).stdout
+                    names = {line.split()[-1] for line in proc.splitlines() if line.split()}
+                    matches = [(definition, context, name, address)
+                               for definition, context in contexts for name in names
+                               for address in ipv6_interfaces(context, name, proc)]
+                    if matches or deadline is None or time.monotonic() >= deadline:
+                        break
+                    time.sleep(1)
             else:
                 addresses = subprocess.run(self.adb + ['shell', 'ip', '-o', '-4', 'addr', 'show'],
                                            check=True, capture_output=True, text=True, timeout=5).stdout
@@ -121,6 +127,8 @@ class IMSRelay:
             if matches:
                 break
         if not matches:
+            if activated_data:
+                self.activator.release_reservation_safely(contexts[0][0].cid, contexts)
             raise RuntimeError('cannot uniquely match IMS PDP to device interface')
         definition, context, interface, self.local = matches[0]
         self.interface = interface

@@ -81,6 +81,39 @@ class IMSRelayTests(unittest.TestCase):
         self.assertEqual(relay.context, ipv6)
         self.assertEqual(str(relay.local), '2001:db8::1234/64')
 
+    def test_ipv6_data_activation_passes_requested_family(self):
+        ipv6, = runtime_contexts('+CGCONTRDP: 3,5,"cmhk","fe80::1234"')
+        definition = SimpleNamespace(cid=3)
+        activator = MagicMock()
+        activator.acquire_data.return_value = [(definition, ipv6)]
+        relay = IMSRelay(MagicMock(), 'serial', '192.0.2.1', '192.0.2.2', 1234, activator=activator)
+        proc = '20010db8000000000000000000001234 06 40 00 80 wan3\n'
+        def command(args, **kwargs):
+            if args[-1] == '/proc/net/ipv6_route':
+                return SimpleNamespace(stdout='')
+            return device_output(proc)(args, **kwargs)
+        with (patch('zxic_qmi.ims_relay.active_runtime_contexts', side_effect=[[], [(definition, ipv6)]]),
+              patch('zxic_qmi.ims_relay.subprocess.run', side_effect=command),
+              patch.object(relay, 'start_transport', return_value=(ipv6, 'started'))):
+            self.assertEqual(relay.start(1, family=6, apn='cmhk'), (ipv6, 'started'))
+        activator.acquire_data.assert_called_once_with('cmhk', None, 6)
+        self.assertEqual(str(relay.local), '2001:db8::1234/64')
+
+    def test_ipv6_data_without_global_address_attempts_cleanup(self):
+        ipv4, ipv6 = runtime_contexts('+CGCONTRDP: 3,5,"cmhk","10.0.0.1"\n'
+                                      '+CGCONTRDP: 3,5,"cmhk","fe80::1234"')
+        definition = SimpleNamespace(cid=3)
+        contexts = [(definition, ipv4), (definition, ipv6)]
+        activator = MagicMock()
+        activator.acquire_data.return_value = contexts
+        relay = IMSRelay(MagicMock(), 'serial', '192.0.2.1', '192.0.2.2', 1234, activator=activator)
+        with (patch('zxic_qmi.ims_relay.active_runtime_contexts', return_value=[]),
+              patch('zxic_qmi.ims_relay.subprocess.run', return_value=SimpleNamespace(stdout='')),
+              patch('zxic_qmi.ims_relay.time.monotonic', side_effect=[0, 11])):
+            with self.assertRaisesRegex(RuntimeError, 'cannot uniquely match'):
+                relay.start(1, family=6, apn='cmhk')
+        activator.release_reservation_safely.assert_called_once_with(3, contexts)
+
     def test_multiple_active_ims_contexts_remain_ambiguous(self):
         relay = IMSRelay(MagicMock(), 'serial', '192.0.2.1', '192.0.2.2', 1234)
         contexts = [(SimpleNamespace(cid=2), object()), (SimpleNamespace(cid=3), object())]

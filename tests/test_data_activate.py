@@ -34,6 +34,59 @@ class DataActivatorTests(unittest.TestCase):
         self.assertEqual(self.activator.created[3], self.activator.identity(self.contexts))
         self.assertFalse(self.activator.data_attempted)
 
+    def test_ipv6_waits_for_requested_family_on_new_context(self):
+        ipv6 = (SimpleNamespace(cid=3), SimpleNamespace(
+            cid=3, bearer_id=7, apn='cmhk', local=ipaddress.ip_address('fe80::1234')))
+        result = SimpleNamespace(returncode=0, stdout='ZXIC_ACTIVATE_STATUS:0\n')
+        with (patch('zxic_qmi.ims_activate.subprocess.run', return_value=result),
+              patch('zxic_qmi.ims_activate.time.sleep'),
+              patch('zxic_qmi.ims_activate.active_runtime_contexts',
+                    side_effect=[self.contexts, self.contexts + [ipv6]])):
+            contexts = self.activator.acquire_data('cmhk', family=6)
+        self.assertEqual(contexts, self.contexts + [ipv6])
+        self.assertEqual(self.activator.created[3], self.activator.identity(self.contexts))
+        self.assertFalse(self.activator.data_attempted)
+
+    def test_missing_ipv6_releases_owned_ipv4_context(self):
+        result = SimpleNamespace(returncode=0, stdout='ZXIC_ACTIVATE_STATUS:0\n')
+        def release(cid, contexts):
+            self.activator.created.pop(cid)
+        with (patch('zxic_qmi.ims_activate.subprocess.run', return_value=result),
+              patch('zxic_qmi.ims_activate.active_runtime_contexts', return_value=self.contexts),
+              patch('zxic_qmi.ims_activate.time.monotonic', side_effect=[0, 16]),
+              patch.object(self.activator, 'release_reservation', side_effect=release) as cleanup):
+            with self.assertRaisesRegex(RuntimeError, 'uniquely ready'):
+                self.activator.acquire_data('cmhk', family=6)
+        cleanup.assert_called_once_with(3, self.contexts)
+        self.assertEqual(self.activator.created, {})
+        self.assertFalse(self.activator.data_attempted)
+
+    def test_missing_ipv6_retains_uncertain_ownership_if_cleanup_fails(self):
+        result = SimpleNamespace(returncode=0, stdout='ZXIC_ACTIVATE_STATUS:0\n')
+        with (patch('zxic_qmi.ims_activate.subprocess.run', return_value=result),
+              patch('zxic_qmi.ims_activate.active_runtime_contexts', return_value=self.contexts),
+              patch('zxic_qmi.ims_activate.time.monotonic', side_effect=[0, 16]),
+              patch.object(self.activator, 'release_reservation', side_effect=RuntimeError('no interface')),
+              self.assertLogs(level='WARNING')):
+            with self.assertRaisesRegex(RuntimeError, 'uniquely ready'):
+                self.activator.acquire_data('cmhk', family=6)
+        self.assertIn(3, self.activator.created)
+        self.assertTrue(self.activator.data_attempted)
+
+    def test_failed_deactivation_does_not_allow_an_automatic_retry(self):
+        result = SimpleNamespace(returncode=0, stdout='ZXIC_ACTIVATE_STATUS:0\n')
+        def release(cid, contexts):
+            self.activator.created.pop(cid)
+            raise RuntimeError('deactivation outcome unknown')
+        with (patch('zxic_qmi.ims_activate.subprocess.run', return_value=result),
+              patch('zxic_qmi.ims_activate.active_runtime_contexts', return_value=self.contexts),
+              patch('zxic_qmi.ims_activate.time.monotonic', side_effect=[0, 16]),
+              patch.object(self.activator, 'release_reservation', side_effect=release),
+              self.assertLogs(level='WARNING')):
+            with self.assertRaisesRegex(RuntimeError, 'uniquely ready'):
+                self.activator.acquire_data('cmhk', family=6)
+        self.assertTrue(self.activator.data_attempted)
+
     def test_refuses_to_overwrite_inactive_ims_or_request_specific_cid(self):
         with patch('zxic_qmi.ims_activate.subprocess.run') as run:
             self.at.ims_active = False

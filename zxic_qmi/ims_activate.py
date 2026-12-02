@@ -155,11 +155,15 @@ class DataActivator(IMSActivator):
         try:
             self.release_reservation(cid, contexts)
         except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as error:
-            logging.warning('cannot release temporary IMS reservation: %s', error)
+            logging.warning('cannot release owned PDP: %s', error)
+            return False
+        return cid not in self.created
 
-    def acquire_data(self, apn, cid=None):
+    def acquire_data(self, apn, cid=None, family=None):
         if not re.fullmatch(r'[A-Za-z0-9.-]{1,100}', apn) or apn.casefold() == 'ims':
             raise ValueError('invalid data APN')
+        if family not in (None, 4, 6):
+            raise ValueError('invalid IP family')
         definitions = context_definitions(self.at.at('AT+CGDCONT?'))
         activity = context_activity(self.at.at('AT+CGACT?'))
         ims = [item for item in definitions if item.apn.casefold() == 'ims']
@@ -200,18 +204,28 @@ class DataActivator(IMSActivator):
         if status != 0:
             raise RuntimeError(f'data activation result not confirmed: {status}')
         deadline = time.monotonic() + 15
+        created_cid = None
         while True:
             contexts = [(item, context) for item, context in active_runtime_contexts(self.at, apn)
                         if context.local is not None]
             ids = {item.cid for item, _ in contexts}
             if len(ids) == 1 and not ids & active_before:
-                created_cid = ids.pop()
-                self.created[created_cid] = self.identity(contexts)
-                self.data_attempted = False
-                if reservation is not None:
-                    self.release_reservation_safely(ims[0].cid, reservation)
-                print(f'数据 PDP {created_cid} 运行时地址已就绪。', flush=True)
-                return contexts
+                current_cid = next(iter(ids))
+                if created_cid is None:
+                    created_cid = current_cid
+                    self.created[created_cid] = self.identity(contexts)
+                if current_cid == created_cid and self.created[created_cid].issubset(self.identity(contexts)):
+                    if family is None or any(context.local.version == family for _, context in contexts):
+                        self.data_attempted = False
+                        if reservation is not None:
+                            self.release_reservation_safely(ims[0].cid, reservation)
+                        print(f'数据 PDP {created_cid} 运行时地址已就绪。', flush=True)
+                        return contexts
             if time.monotonic() >= deadline:
+                if created_cid is not None and len(ids) == 1 and ids == {created_cid}:
+                    if self.release_reservation_safely(created_cid, contexts):
+                        self.data_attempted = False
+                        if reservation is not None:
+                            self.release_reservation_safely(ims[0].cid, reservation)
                 raise RuntimeError('data PDP did not become uniquely ready')
             time.sleep(1)
