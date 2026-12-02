@@ -111,6 +111,20 @@ class IMSRelayTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'MTU is too small'):
                 relay.start(1)
             popen.assert_not_called()
+        self.assertTrue(relay.start_cleanup_complete)
+        self.assertEqual(relay.context, context)
+        self.assertEqual(relay.interface, 'wan2')
+
+    def test_resource_reservation_failure_allows_pdp_cleanup(self):
+        resources = MagicMock()
+        resources.reserve.side_effect = RuntimeError('address in use')
+        relay = IMSRelay(MagicMock(), 'serial', '192.0.2.1', '192.0.2.2', 1234, resources=resources)
+        relay.cid = 3
+        relay.local = ipaddress.IPv4Interface('10.0.0.1/24')
+        relay.context = object()
+        with self.assertRaisesRegex(RuntimeError, 'address in use'):
+            relay.start_transport(1, False)
+        self.assertTrue(relay.start_cleanup_complete)
 
     def test_selected_profile_disambiguates_active_ims_contexts(self):
         context2, context3 = runtime_contexts(

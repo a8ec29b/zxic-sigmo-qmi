@@ -124,25 +124,29 @@ class IMSRelay:
             raise RuntimeError('cannot uniquely match IMS PDP to device interface')
         definition, context, interface, self.local = matches[0]
         self.interface = interface
-        if self.local.version == 4 or apn.casefold() != 'ims':
-            all_contexts = active_runtime_contexts(self.at, None)
-            if any(other.cid != context.cid and other.local is not None and
-                   (other.local == self.local.ip or
-                    (other.local.version == 6 and self.local.version == 6 and other.local.is_link_local and
-                     other.local.packed[8:] == self.local.ip.packed[8:])) for _, other in all_contexts):
-                raise RuntimeError('PDP address also belongs to another active PDP')
-        if self.local.version == 6 and apn.casefold() != 'ims':
-            routes = subprocess.run(self.adb + ['shell', 'cat', '/proc/net/ipv6_route'],
-                                    check=True, capture_output=True, text=True, timeout=5).stdout
-            if interface in ipv6_default_interfaces(routes):
-                raise RuntimeError('PDP interface carries a default IPv6 route')
-        mtu = subprocess.run(self.adb + ['shell', 'cat', f'/sys/class/net/{interface}/mtu'],
-                             check=True, capture_output=True, text=True, timeout=5).stdout.strip()
-        self.mtu = min(int(mtu), 1400)
-        if self.mtu < (1280 if self.local.version == 6 else 576):
-            raise RuntimeError('PDP interface MTU is too small for the IP family')
         self.context = context
         self.cid = definition.cid
+        try:
+            if self.local.version == 4 or apn.casefold() != 'ims':
+                all_contexts = active_runtime_contexts(self.at, None)
+                if any(other.cid != context.cid and other.local is not None and
+                       (other.local == self.local.ip or
+                        (other.local.version == 6 and self.local.version == 6 and other.local.is_link_local and
+                         other.local.packed[8:] == self.local.ip.packed[8:])) for _, other in all_contexts):
+                    raise RuntimeError('PDP address also belongs to another active PDP')
+            if self.local.version == 6 and apn.casefold() != 'ims':
+                routes = subprocess.run(self.adb + ['shell', 'cat', '/proc/net/ipv6_route'],
+                                        check=True, capture_output=True, text=True, timeout=5).stdout
+                if interface in ipv6_default_interfaces(routes):
+                    raise RuntimeError('PDP interface carries a default IPv6 route')
+            mtu = subprocess.run(self.adb + ['shell', 'cat', f'/sys/class/net/{interface}/mtu'],
+                                 check=True, capture_output=True, text=True, timeout=5).stdout.strip()
+            self.mtu = min(int(mtu), 1400)
+            if self.mtu < (1280 if self.local.version == 6 else 576):
+                raise RuntimeError('PDP interface MTU is too small for the IP family')
+        except Exception:
+            self.start_cleanup_complete = True
+            raise
         return self.start_transport(mux, False)
 
     def start_shared_ipv4(self, mux, cid, apn):
@@ -177,7 +181,11 @@ class IMSRelay:
 
     def start_transport(self, mux, shared):
         context = self.context
-        self.port = self.resources.reserve(self.cid, self.local.ip)
+        try:
+            self.port = self.resources.reserve(self.cid, self.local.ip)
+        except Exception:
+            self.start_cleanup_complete = True
+            raise
         suffix = f'-{self.port}'
         remote = udp = None
         connected = False
