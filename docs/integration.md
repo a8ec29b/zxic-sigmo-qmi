@@ -16,6 +16,8 @@
 | CAT | 部分实现 | 用户已在 eSTK.me 卡上验证所有 STK 功能，包括输入提交；其他卡的主动命令覆盖仍有待验证 |
 | IMSA / IMSS | 待实现 | 需要对照 Sigmo 实际请求和设备能力 |
 
+厂商界面优先读取 `cstm_hw_version`，为空时使用 `hw_version`；当前设备后者为 `MF761W_V1.1_OM_QX`，与 `hardware_version` 配置一致。`AT^ZVERSION` 在本机只返回软件版本，不能作为硬件版本。启用实验 ADB 转发配置时，DMS 硬件版本查询使用与厂商网页相同的本机 NV 字段，ADB 不可用时返回空值；桥接重启后 Sigmo 设备详情已显示该版本，Wi-Fi Calling 重新注册。其他固件的字段仍需验证。
+
 2026-11-30 使用 eSTK.me 中的 One NZ 配置验证 Sigmo Wi-Fi Calling 短信接收：华为验证码经 IMS SIP MESSAGE 到达，Sigmo 回复 200 OK、发送短信接收确认并收到 202 Accepted，短信出现在当前卡的会话中；用户又通过其他渠道发送短信并确认接收正常。此前有一次验证码未收到，发送时刻不明；换卡恢复过程中曾出现短暂注册后断线再重注册，不能确认两者相关。本次验证覆盖 Wi-Fi Calling 接收，不代表基带 AT/WMS 接收或厂商后台抢收已解决。
 
 2026-11-30 使用中国移动测试卡验证 Sigmo 用户态 VoLTE 短信：建立已有 IMS PDP 并完成 IMS 注册后，发送一次话费查询短信，Sigmo 显示已送达，收到并显示运营商中文回复。日志确认发送和接收均使用 `access=volte` 的 IMS SIP MESSAGE；回复为分段短信，Sigmo 成功重组。此测试覆盖 IMS 短信路径，不代表基带 AT/WMS 短信收发或原厂后台抢收问题已解决。激活 IMS 的厂商 Web 请求超时后，设备实际出现活动 IMS 接口并完成注册；当前桥尚不能自主建立该 PDP。

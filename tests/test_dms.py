@@ -59,6 +59,20 @@ class DMSTest(unittest.TestCase):
         self.assertEqual(values[1], b'')
         self.assertEqual(at.commands, [])
 
+    def test_hardware_revision_uses_vendor_source_when_available(self):
+        at = FakeAT('unexpected')
+        values = decode_response(translate(dms_request(0x2C), None,
+                                           DMS(at, lambda: 'MF761W_V1.1_OM_QX')))[2]
+        self.assertEqual(values[1], b'MF761W_V1.1_OM_QX')
+        self.assertEqual(at.commands, [])
+
+    def test_hardware_revision_source_failure_keeps_empty_value(self):
+        def fail():
+            raise OSError('ADB unavailable')
+        with self.assertLogs(level='WARNING'):
+            values = decode_response(translate(dms_request(0x2C), None, DMS(FakeAT(''), fail)))[2]
+        self.assertEqual(values[1], b'')
+
     def test_operating_mode_maps_radio_off(self):
         at = FakeAT('\r\n+CFUN: 4\r\n\r\nOK\r\n')
         values = decode_response(translate(dms_request(0x2D), None, DMS(at)))[2]

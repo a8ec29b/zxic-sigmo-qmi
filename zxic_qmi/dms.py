@@ -2,6 +2,8 @@
 import csv
 import re
 import struct
+import logging
+import subprocess
 
 from .uim import Unsupported, _one
 from .usb_at import ATCommandError
@@ -16,8 +18,9 @@ class DMS:
         0x25: ('AT+CGSN', 'CGSN', 0x11),
     }
 
-    def __init__(self, at):
+    def __init__(self, at, hardware_revision=None):
         self.at = at
+        self.hardware_revision = hardware_revision
 
     def request(self, message, tlvs):
         if message == 0x45:
@@ -46,7 +49,12 @@ class DMS:
                 raise RuntimeError('missing AT identity response')
             return [(tag, match.group(1).strip().encode('ascii'))]
         if message == 0x2C:
-            return [(0x01, b'')]
+            try:
+                revision = self.hardware_revision() if self.hardware_revision else ''
+                return [(0x01, revision.encode('ascii'))]
+            except (OSError, subprocess.SubprocessError, ValueError) as error:
+                logging.warning('cannot read vendor hardware revision: %s', error)
+                return [(0x01, b'')]
         if message == 0x24:
             try:
                 response = self.at.at('AT+CNUM')

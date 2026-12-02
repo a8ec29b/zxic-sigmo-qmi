@@ -24,6 +24,7 @@ from .ims_activate import IMSActivator
 from .qmap_router import QmapRouterPool
 from .vendor_apn import read_vendor_apns
 from .vendor_apn_control import VendorAPNControl
+from .vendor_info import hardware_revision
 
 
 def main():
@@ -66,6 +67,7 @@ def main():
         if args.experimental_ims_relay:
             config = json.loads(args.experimental_ims_relay.read_text())
             serial = (at.path / 'serial').read_text().strip()
+            dms.hardware_revision = lambda: hardware_revision(serial)
             band_write = config.get('vendor_band_write') is True
             router_pool = QmapRouterPool()
             relay_resources = RelayResources(config['port'])
