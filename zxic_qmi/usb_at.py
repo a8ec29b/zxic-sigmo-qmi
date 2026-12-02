@@ -72,7 +72,7 @@ class USBAT:
                     else:
                         logging.warning('direct SMS PDU length does not match notification')
                     continue
-                if not line.startswith((b'+CMTI:', b'+CUSD:', b'+ZUPCI:', b'+ZUEND:', b'+ZCARDATR:', b'+ZREFRESHIND:')):
+                if not line.startswith((b'+CMTI:', b'+CUSD:', b'+CREG:', b'+CGREG:', b'+CEREG:', b'+ZUPCI:', b'+ZUEND:', b'+ZCARDATR:', b'+ZREFRESHIND:')):
                     self.sms_pending=False
             if line.startswith(b'+CMT:'):
                 match=re.fullmatch(rb'\+CMT:\s*(?:"[^"]*"|[^,]*)\s*,\s*(\d+)\s*', line)

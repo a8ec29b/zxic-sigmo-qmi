@@ -166,6 +166,14 @@ class ATRTest(unittest.TestCase):
         self.assertEqual(events, [])
         self.assertFalse(at.sms_pending)
 
+    def test_registration_notifications_do_not_interrupt_direct_sms(self):
+        at = object.__new__(USBAT)
+        at.lines, at.stk_event, at.sms_pending = b'', None, False
+        events = []
+        at.sms_event = events.append
+        at._observe(b'+CMT: ,4\r\n+CREG: 1\r\n+CGREG: 5\r\n+CEREG: 5\r\n0001020304\r\n')
+        self.assertEqual(events, [('direct', bytes.fromhex('0001020304'))])
+
     def test_vendor_refresh_notification_survives_split_usb_reads(self):
         at = object.__new__(USBAT)
         at.lines, at.stk_event, at.sms_pending = b'', None, False
