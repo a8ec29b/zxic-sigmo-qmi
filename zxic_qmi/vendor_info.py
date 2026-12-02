@@ -1,6 +1,33 @@
 """Read device information exposed by the vendor's local configuration."""
 import subprocess
 import logging
+import tempfile
+from pathlib import Path
+
+
+def cpnv_identity(serial):
+    source = Path(__file__).resolve().parent.parent / 'device'
+    flags = ['clang', '--target=arm-linux-gnueabi', '-march=armv7-a', '-mfloat-abi=soft',
+             '-nostdlib', '-fuse-ld=lld']
+    with tempfile.TemporaryDirectory(prefix='zxic-cpnv-') as tmp:
+        library = str(Path(tmp) / 'libcpnv-stub.so')
+        program = str(Path(tmp) / 'cpnv-identity')
+        subprocess.run(flags + ['-shared', '-Wl,-soname,libcpnv.so', '-o', library,
+                                str(source / 'cpnv_identity_link_stub.S')], check=True, capture_output=True, timeout=15)
+        subprocess.run(flags + ['-no-pie', '-Wl,-e,_start,--dynamic-linker=/lib/ld-uClibc.so.0',
+                                '-o', program, str(source / 'cpnv_identity_arm.S'), library],
+                       check=True, capture_output=True, timeout=15)
+        adb = ['adb', '-s', serial]
+        subprocess.run(adb + ['push', program, '/tmp/zxic-cpnv-identity'], check=True, capture_output=True, timeout=10)
+        result = subprocess.run(adb + ['shell', '/tmp/zxic-cpnv-identity'], check=True, capture_output=True, timeout=10)
+    if len(result.stdout) != 132:
+        raise ValueError('invalid CPNV identity response')
+    def field(data):
+        value = data.split(b'\0', 1)[0]
+        if not value or any(c < 0x20 or c > 0x7e for c in value):
+            raise ValueError('invalid CPNV identity value')
+        return value
+    return {0x22: field(result.stdout[100:]), 0x23: field(result.stdout[:100])}
 
 
 def hardware_revision(serial, persistent_fallback=False):

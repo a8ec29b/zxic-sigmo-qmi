@@ -62,6 +62,32 @@ class DMSTest(unittest.TestCase):
         with self.assertRaises(ATCommandError):
             dms.request(0x22, {})
 
+    def test_cpnv_fallback_serves_model_and_firmware_after_explicit_rejection(self):
+        from zxic_qmi.usb_at import ATCommandError
+        from unittest.mock import Mock
+
+        class RejectingAT:
+            def at(self, command):
+                raise ATCommandError('设备命令失败：+CME ERROR: 6003')
+
+        reader = Mock(return_value={0x22: b'7520V3_MIFI', 0x23: b'FW_REV'})
+        dms = DMS(RejectingAT(), cpnv_identity=reader)
+        with self.assertLogs(level='WARNING'):
+            self.assertEqual(dms.request(0x22, {})[0][1], b'7520V3_MIFI')
+            self.assertEqual(dms.request(0x23, {})[0][1], b'FW_REV')
+        reader.assert_called_once()
+
+    def test_cpnv_fallback_failure_returns_qmi_error(self):
+        from zxic_qmi.usb_at import ATCommandError
+        class RejectingAT:
+            def at(self, command):
+                raise ATCommandError('设备命令失败：+CME ERROR: 6003')
+        def fail():
+            raise OSError('adb unavailable')
+        with self.assertLogs(level='WARNING'):
+            result = translate(dms_request(0x22), None, DMS(RejectingAT(), cpnv_identity=fail))
+        self.assertEqual(decode_response(result)[2][2], struct.pack('<HH', 1, 3))
+
     def test_subscriber_number_uses_voice_entry(self):
         at = FakeAT('+CNUM: "fax","555000",129,,5\r\n'
                     '+CNUM: "main","12025550123",145,,4\r\nOK\r\n')

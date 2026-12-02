@@ -25,7 +25,7 @@ from .direct_pdp import DirectPDPActivator
 from .qmap_router import QmapRouterPool
 from .vendor_apn import read_vendor_apns
 from .vendor_apn_control import VendorAPNControl
-from .vendor_info import hardware_revision
+from .vendor_info import cpnv_identity, hardware_revision
 
 
 def main():
@@ -73,6 +73,8 @@ def main():
             relay_resources = RelayResources(config['port'])
             direct = config.get('direct_pdp')
             dms.hardware_revision = lambda: hardware_revision(serial, persistent_fallback=direct is not None)
+            if direct is not None and direct.get('cpnv_identity') is True:
+                dms.cpnv_identity = lambda: cpnv_identity(serial)
             if direct is not None:
                 if config.get('shared_ipv4') or config.get('activate_data') or config.get('activate_ims'):
                     raise ValueError('direct_pdp cannot be combined with other activation paths')

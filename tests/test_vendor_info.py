@@ -2,10 +2,20 @@ import unittest
 import subprocess
 from unittest.mock import patch
 
-from zxic_qmi.vendor_info import hardware_revision
+from zxic_qmi.vendor_info import cpnv_identity, hardware_revision
 
 
 class VendorInfoTest(unittest.TestCase):
+    def test_cpnv_identity_decodes_both_fixed_size_items(self):
+        data = b'firmware\0'.ljust(100, b'\0') + b'model\0'.ljust(32, b'\0')
+        with patch('zxic_qmi.vendor_info.subprocess.run') as run:
+            run.return_value.stdout = data
+            self.assertEqual(cpnv_identity('serial'), {0x22: b'model', 0x23: b'firmware'})
+            self.assertEqual(run.call_count, 4)
+            run.return_value.stdout = data[:-1]
+            with self.assertRaises(ValueError):
+                cpnv_identity('serial')
+
     def test_custom_hardware_version_takes_priority(self):
         with patch('zxic_qmi.vendor_info.subprocess.run') as run:
             run.return_value.stdout = 'custom\nstandard\n'

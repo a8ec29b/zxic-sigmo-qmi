@@ -18,9 +18,10 @@ class DMS:
         0x25: ('AT+CGSN', 'CGSN', 0x11),
     }
 
-    def __init__(self, at, hardware_revision=None):
+    def __init__(self, at, hardware_revision=None, cpnv_identity=None):
         self.at = at
         self.hardware_revision = hardware_revision
+        self.cpnv_identity = cpnv_identity
         self.identity_cache = {}
         self.hardware_revision_cache = None
 
@@ -48,9 +49,17 @@ class DMS:
             try:
                 response = self.at.at(command)
             except ATCommandError as error:
-                if message not in self.identity_cache or not re.search(r'(?m)^\s*\+CME ERROR:\s*6003\s*$', str(error).split('：', 1)[-1]):
+                if message not in (0x22, 0x23) or not re.search(r'(?m)^\s*\+CME ERROR:\s*6003\s*$', str(error).split('：', 1)[-1]):
                     raise
-                logging.warning('%s unavailable; using value read earlier on this USB connection', prefix)
+                if message not in self.identity_cache and self.cpnv_identity is not None:
+                    try:
+                        self.identity_cache.update(self.cpnv_identity())
+                    except (OSError, subprocess.SubprocessError, ValueError) as failure:
+                        raise RuntimeError('cannot read CPNV identity') from failure
+                    logging.warning('using device CPNV model and firmware revision')
+                if message not in self.identity_cache:
+                    raise
+                logging.warning('%s unavailable; using value cached for this USB connection', prefix)
                 return [(tag, self.identity_cache[message])]
             match = re.search(r'(?m)^\s*\+' + prefix + r':\s*([^\r\n]+)', response)
             if not match:
