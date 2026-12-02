@@ -39,7 +39,8 @@ class Control:
                 raise Unsupported()
             for client in range(1, 256):
                 if (client not in self.clients[service] and
-                        (service != 1 or not self.wds.client_in_use(client))):
+                        (service != 1 or not self.wds.client_in_use(client)) and
+                        (service != 11 or self.uim is None or not self.uim.client_in_use(client))):
                     self.clients[service].add(client)
                     return [(1, bytes([service, client]))]
             raise ControlError(5)

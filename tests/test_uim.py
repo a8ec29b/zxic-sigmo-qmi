@@ -8,6 +8,7 @@ from contextlib import redirect_stdout
 from io import StringIO
 
 from zxic_qmi.qmux import Request, translate
+from zxic_qmi.control import Control
 from zxic_qmi.uim import UIM
 from zxic_qmi.usb_at import ATCommandError, USBAT
 
@@ -150,6 +151,70 @@ class UIMTest(unittest.TestCase):
         uim.channels.add(1)
         uim.shutdown()
         self.assertEqual(at.commands, ['AT+ZSIM=8,00708001,0'])
+
+    def test_client_release_closes_only_its_channel(self):
+        at = FakeAT()
+        uim = UIM(at)
+        control = Control(uim=uim)
+        control.clients[11].update((7, 8))
+        try:
+            translate(request(0x42, [(1, b'\x01'), (0x10, b'\x02\xa0\x00')]), uim)
+            self.assertEqual(uim.channel_clients, {1: 7})
+            control.request(0x23, {1: b'\x0b\x08'})
+            self.assertEqual(uim.channels, {1})
+            control.request(0x23, {1: b'\x0b\x07'})
+            self.assertEqual(at.commands[-1], 'AT+ZSIM=8,00708001,0')
+            self.assertFalse(uim.channels)
+            self.assertFalse(uim.channel_clients)
+        finally:
+            uim.shutdown()
+
+    def test_failed_close_is_not_retried_on_client_release(self):
+        class FailingCloseAT(FakeAT):
+            def at(self, command):
+                if command == 'AT+ZSIM=8,00708001,0':
+                    self.commands.append(command)
+                    raise RuntimeError('close result unknown')
+                return super().at(command)
+
+        at = FailingCloseAT()
+        uim = UIM(at)
+        control = Control(uim=uim)
+        control.clients[11].add(7)
+        try:
+            translate(request(0x42, [(1, b'\x01'), (0x10, b'\x02\xa0\x00')]), uim)
+            result = translate(request(0x3f, [(1, b'\x01'), (0x11, b'\x01')]), uim)
+            self.assertEqual(decode_response(result)[2][2], struct.pack('<HH', 1, 3))
+            control.request(0x23, {1: b'\x0b\x07'})
+            self.assertEqual(at.commands.count('AT+ZSIM=8,00708001,0'), 1)
+            self.assertTrue(uim.client_in_use(7))
+            control.clients[11].update(range(1, 7))
+            self.assertEqual(control.request(0x22, {1: b'\x0b'}), [(1, b'\x0b\x08')])
+        finally:
+            uim.shutdown()
+        self.assertEqual(at.commands.count('AT+ZSIM=8,00708001,0'), 1)
+
+    def test_failed_release_cleanup_reserves_client_without_retry(self):
+        class FailingCloseAT(FakeAT):
+            def at(self, command):
+                if command == 'AT+ZSIM=8,00708001,0':
+                    self.commands.append(command)
+                    raise RuntimeError('close result unknown')
+                return super().at(command)
+
+        at = FailingCloseAT()
+        uim = UIM(at)
+        control = Control(uim=uim)
+        control.clients[11].add(7)
+        try:
+            translate(request(0x42, [(1, b'\x01'), (0x10, b'\x02\xa0\x00')]), uim)
+            with self.assertLogs(level='WARNING'):
+                control.request(0x23, {1: b'\x0b\x07'})
+            self.assertTrue(uim.client_in_use(7))
+            self.assertEqual(at.commands.count('AT+ZSIM=8,00708001,0'), 1)
+        finally:
+            uim.shutdown()
+        self.assertEqual(at.commands.count('AT+ZSIM=8,00708001,0'), 1)
 
     def test_open_retries_select_only_after_explicit_parameter_error(self):
         aid = bytes.fromhex('A000000087100201')

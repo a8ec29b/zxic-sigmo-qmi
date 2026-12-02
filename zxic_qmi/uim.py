@@ -58,6 +58,8 @@ class UIM:
         self.lock = threading.Lock()
         self.channels = set()
         self.euicc_channels = set()
+        self.channel_clients = {}
+        self.uncertain_closes = set()
         self.event_clients = {}
         self.event_snapshot = None
         self.event_iccid = b''
@@ -101,11 +103,24 @@ class UIM:
         return []
 
     def release(self, client):
+        with self.lock:
+            for channel, owner in list(self.channel_clients.items()):
+                if owner != client or channel in self.uncertain_closes:
+                    continue
+                try:
+                    self.close({0x11: bytes([channel])})
+                except RuntimeError as error:
+                    logging.warning('cannot close SIM channel %d for released client %d: %s', channel, client, error)
+                else:
+                    logging.warning('closed SIM channel %d left open by released client %d', channel, client)
         self.event_clients.pop(client, None)
         if not self.event_clients:
             self.event_snapshot = None
             self.event_iccid = b''
             self.event_pin = None
+
+    def client_in_use(self, client):
+        return client in self.channel_clients.values()
 
     def poll_events(self, now=None):
         now = time.monotonic() if now is None else now
@@ -143,6 +158,8 @@ class UIM:
                 if state is None:
                     self.channels.clear()
                     self.euicc_channels.clear()
+                    self.channel_clients.clear()
+                    self.uncertain_closes.clear()
                     self.event_iccid = b''
                     self.event_pin = None
                 elif iccid:
@@ -172,11 +189,12 @@ class UIM:
             if close_channels:
                 with self.lock:
                     for channel in list(self.channels):
-                        self.close({0x11: bytes([channel])})
+                        if channel not in self.uncertain_closes:
+                            self.close({0x11: bytes([channel])})
         finally:
             self.auth_db.close()
 
-    def request(self, message, tlvs):
+    def request(self, message, tlvs, client=None):
         with self.lock:
             if message == 0x2F:
                 return self.card_status()
@@ -206,7 +224,10 @@ class UIM:
             if _one(tlvs[0x01]) != 1:
                 raise Unsupported()
             if message == 0x42:
-                return self.open(tlvs)
+                values = self.open(tlvs)
+                if client is not None:
+                    self.channel_clients[values[0][1][0]] = client
+                return values
             if message == 0x3F:
                 return self.close(tlvs)
             if message == 0x3B:
@@ -626,11 +647,17 @@ class UIM:
         channel = _one(tlvs[0x11])
         if channel not in self.channels:
             raise Malformed()
-        response = self._exchange(0, bytes([0, 0x70, 0x80, channel]))
-        if response[-2:] != b'\x90\x00':
-            raise RuntimeError('MANAGE CHANNEL close failed')
+        try:
+            response = self._exchange(0, bytes([0, 0x70, 0x80, channel]))
+            if response[-2:] != b'\x90\x00':
+                raise RuntimeError('MANAGE CHANNEL close failed')
+        except RuntimeError:
+            self.uncertain_closes.add(channel)
+            raise
         self.channels.remove(channel)
         self.euicc_channels.discard(channel)
+        self.channel_clients.pop(channel, None)
+        self.uncertain_closes.discard(channel)
         return []
 
     def _exchange(self, channel, command):

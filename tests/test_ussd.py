@@ -137,7 +137,7 @@ class USSDDispatchTest(unittest.TestCase):
 
         class UIM:
             euicc_channels = set()
-            def request(self, message, tlvs):
+            def request(self, message, tlvs, client=None):
                 return [(0x10, b'card')]
 
         def frame(service, message, tlvs, transaction):

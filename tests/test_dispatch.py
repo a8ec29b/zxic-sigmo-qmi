@@ -58,7 +58,7 @@ class DispatcherTest(unittest.TestCase):
             def __init__(self):
                 self.calls = []
 
-            def request(self, message, tlvs):
+            def request(self, message, tlvs, client=None):
                 self.calls.append(message)
                 return []
 
