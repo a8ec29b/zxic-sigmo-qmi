@@ -101,6 +101,18 @@ class DMSTest(unittest.TestCase):
             values = decode_response(translate(dms_request(0x2C), None, DMS(FakeAT(''), fail)))[2]
         self.assertEqual(values[1], b'')
 
+    def test_hardware_revision_uses_connection_cache_on_failure(self):
+        from subprocess import TimeoutExpired
+
+        def revisions():
+            yield 'MF761W_V1.1_OM_QX'
+            raise TimeoutExpired('nv', 5)
+        values = revisions()
+        dms = DMS(FakeAT(''), lambda: next(values))
+        self.assertEqual(dms.request(0x2C, {})[0][1], b'MF761W_V1.1_OM_QX')
+        with self.assertLogs(level='WARNING'):
+            self.assertEqual(dms.request(0x2C, {})[0][1], b'MF761W_V1.1_OM_QX')
+
     def test_operating_mode_maps_radio_off(self):
         at = FakeAT('\r\n+CFUN: 4\r\n\r\nOK\r\n')
         values = decode_response(translate(dms_request(0x2D), None, DMS(at)))[2]

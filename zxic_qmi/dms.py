@@ -22,6 +22,7 @@ class DMS:
         self.at = at
         self.hardware_revision = hardware_revision
         self.identity_cache = {}
+        self.hardware_revision_cache = None
 
     def request(self, message, tlvs):
         if message == 0x45:
@@ -61,10 +62,12 @@ class DMS:
         if message == 0x2C:
             try:
                 revision = self.hardware_revision() if self.hardware_revision else ''
+                if revision:
+                    self.hardware_revision_cache = revision.encode('ascii')
                 return [(0x01, revision.encode('ascii'))]
             except (OSError, subprocess.SubprocessError, ValueError) as error:
                 logging.warning('cannot read vendor hardware revision: %s', error)
-                return [(0x01, b'')]
+                return [(0x01, self.hardware_revision_cache or b'')]
         if message == 0x24:
             try:
                 response = self.at.at('AT+CNUM')
