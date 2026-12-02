@@ -412,3 +412,7 @@ TUN 管理脚本现由外层进程等待独立的设备端工作进程，规则�
 新增默认关闭的 `reserve_ims_for_data: true`：与 `activate_ims`、`activate_data`、`release_ims` 配合使用，且不能同时使用 `shared_ipv4`。若 IMS 定义存在但未激活，桥接先建立临时 IMS 预留，待确认新的普通数据 PDP 已活动后再核对身份和路由并释放 IMS；若普通数据请求结果不明确，则保留 IMS 预留以免固件稍后复用其定义，须检查设备状态。释放依赖可唯一识别的设备 IPv4 接口；无此接口或安全检查失败会保留 IMS 并记录警告。
 
 在 IMS CID 2 初始停用的条件下，Sigmo 以 `cmhk`、IPv4、无认证发起连接，桥接自动激活 IMS CID 2、创建数据 CID 3、释放 IMS CID 2；Sigmo `zxic0` 上两次 ICMP 成功、HTTPS 返回 200。Sigmo 断开后 CID 3 停用，CID 1 默认承载继续活动，配置已恢复。此结果仅覆盖当前固件和卡，不代表其他认证方式或 IPv6 已验证。
+
+2026-12-02 以两个不同 eSIM 配置比较号码写入：BetterRoaming 的 USIM EF.MSISDN 存在，原始记录为空；Sigmo 提交号码后页面显示新值，但日志报告卡返回 `6982`，独立读取确认记录未改变。随后按测试安排删除该配置并下载 Tigo 测试配置。Tigo 的 EF.MSISDN 第 1 条记录原为空，使用 Sigmo 更新测试号码后，独立 AT 读取确认卡内记录已变为包含该号码的 BCD 数据，验证了本次 QMI Write Record 的实体卡路径。号码写入能力取决于配置的文件和访问条件；Sigmo 页面显示成功不能单独证明卡内写入成功。测试号码保留在 Tigo 配置中，测试完成后已切回 Access_Jetfi。
+
+启用 Tigo 时，卡的 ICCID 已切换，但 Sigmo 的切换请求返回 404，桥接日志出现逻辑通道分配异常；重启桥接后 eUICC 访问恢复。后续切回 Access_Jetfi 时网页和 ICCID 均确认启用成功。这次失败应纳入 profile 切换及通道生命周期问题排查。
