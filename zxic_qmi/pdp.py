@@ -148,8 +148,8 @@ def ipv6_interface(context, interface, proc_if_inet6):
     return matches[0] if len(matches) == 1 else None
 
 
-def ipv4_interface(context, ip_address_output, route_output):
-    """Match a PDP IPv4 address to one non-default device interface."""
+def ipv4_interface(context, ip_address_output, route_output, allow_default=False):
+    """Match a PDP IPv4 address to a unique device interface."""
     if not isinstance(context.local, ipaddress.IPv4Address):
         return None
     defaults = {fields[0] for line in route_output.splitlines()[1:]
@@ -164,7 +164,7 @@ def ipv4_interface(context, ip_address_output, route_output):
         address = ipaddress.IPv4Interface(fields[3])
         if address.ip == context.local:
             matches.append((name, address))
-    return matches[0] if len(matches) == 1 and matches[0][0] not in defaults else None
+    return matches[0] if len(matches) == 1 and (allow_default or matches[0][0] not in defaults) else None
 
 
 def ipv6_default_interfaces(route_output):

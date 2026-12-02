@@ -3,7 +3,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from zxic_qmi.ims_relay import IMSRelay, RelayResources
+from zxic_qmi.ims_relay import IMSRelay, RelayResources, network_in_routes
 from zxic_qmi.pdp import runtime_contexts
 
 
@@ -14,6 +14,37 @@ def device_output(output, mtu='1400'):
 
 
 class IMSRelayTests(unittest.TestCase):
+    def test_shared_network_collision_detection_ignores_default_routes(self):
+        network = ipaddress.IPv4Network('198.18.0.0/30')
+        self.assertFalse(network_in_routes(network, 'default via 192.0.2.1\n192.0.2.0/24 dev eth0'))
+        self.assertTrue(network_in_routes(network, 'local 198.18.0.2 dev lo table local'))
+        self.assertTrue(network_in_routes(network, '198.18.0.0/24 dev eth0'))
+
+    def test_shared_ipv4_uses_existing_default_pdp_and_virtual_tunnel(self):
+        context, = runtime_contexts('+CGCONTRDP: 1,5,"web","10.23.1.2"')
+        definition = SimpleNamespace(cid=1)
+        relay = IMSRelay(MagicMock(), 'serial', '192.0.2.1', '192.0.2.2', 1234,
+                         shared_ipv4='198.18.0.0/30')
+        def command(args, **kwargs):
+            if args[-1].endswith('/mtu'):
+                return SimpleNamespace(stdout='1500')
+            if args[-5:] == ['ip', '-o', '-4', 'addr', 'show']:
+                return SimpleNamespace(stdout='5: wan1 inet 10.23.1.2/24 scope global wan1\n')
+            return SimpleNamespace(stdout='Iface Destination Gateway Flags\nwan1 00000000 00000000 0001\n')
+        with (patch('zxic_qmi.ims_relay.active_runtime_contexts', return_value=[(definition, context)]),
+              patch('zxic_qmi.ims_relay.subprocess.run', side_effect=command) as run,
+              patch('zxic_qmi.ims_relay.subprocess.Popen') as popen,
+              patch('zxic_qmi.ims_relay.socket.socket'),
+              patch('zxic_qmi.ims_relay.handshake'),
+              patch('zxic_qmi.qmap_router.os.open', side_effect=OSError('stop before forwarding'))):
+            with self.assertRaisesRegex(OSError, 'stop before forwarding'):
+                relay.start(1, cid=1, family=4, apn='web')
+        self.assertEqual(str(relay.local), '198.18.0.2/30')
+        self.assertEqual(relay.pdp_address, ipaddress.IPv4Address('10.23.1.2'))
+        self.assertEqual(relay.interface, 'wan1')
+        self.assertTrue(any('deploy-tun-relay.sh' in str(call.args[0][0]) for call in run.call_args_list))
+        self.assertIn('198.18.0.2 198.18.0.1 1400', popen.call_args.args[0][-1])
+
     def test_pump_counts_forwarded_packets_per_session(self):
         pool = MagicMock()
         relay = IMSRelay(MagicMock(), 'serial', '192.0.2.1', '192.0.2.2', 1234, router_pool=pool)

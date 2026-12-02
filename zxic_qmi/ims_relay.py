@@ -12,6 +12,21 @@ from .qmap_router import QmapRouterPool
 from .pdp import active_runtime_contexts, ipv4_interface, ipv6_default_interfaces, ipv6_interfaces
 
 
+def network_in_routes(network, routes):
+    for line in routes.splitlines():
+        fields = line.split()
+        if not fields or fields[0] == 'default':
+            continue
+        destination = fields[1] if fields[0] in ('local', 'broadcast', 'unreachable', 'prohibit', 'blackhole') and len(fields) > 1 else fields[0]
+        try:
+            route = ipaddress.ip_network(destination, strict=False)
+        except ValueError:
+            continue
+        if route.version == 4 and route.prefixlen and network.overlaps(route):
+            return True
+    return False
+
+
 class RelayResources:
     def __init__(self, base_port):
         self.base_port = int(base_port)
@@ -41,7 +56,7 @@ class RelayResources:
 
 
 class IMSRelay:
-    def __init__(self, at, serial, host, peer, port, data='/dev/zxic-ip-bridge', router_pool=None, resources=None, activator=None):
+    def __init__(self, at, serial, host, peer, port, data='/dev/zxic-ip-bridge', router_pool=None, resources=None, activator=None, shared_ipv4=None):
         self.at = at
         self.adb = ['adb', '-s', serial]
         self.serial = serial
@@ -51,6 +66,10 @@ class IMSRelay:
         self.router_pool = router_pool or QmapRouterPool(data)
         self.resources = resources or RelayResources(port)
         self.activator = activator
+        self.shared_network = ipaddress.IPv4Network(shared_ipv4) if shared_ipv4 else None
+        if self.shared_network and self.shared_network.prefixlen != 30:
+            raise ValueError('shared IPv4 network must be a /30')
+        self.shared_ipv4 = False
         self.running = False
         self.error = None
         self.statistics = (0, 0, 0, 0)
@@ -58,6 +77,8 @@ class IMSRelay:
         self.start_cleanup_complete = False
 
     def start(self, mux, cid=None, family=6, apn='ims'):
+        if self.shared_network and apn.casefold() != 'ims' and family == 4:
+            return self.start_shared_ipv4(mux, cid, apn)
         contexts = active_runtime_contexts(self.at, apn)
         if cid is not None:
             contexts = [(definition, context) for definition, context in contexts if definition.cid == cid]
@@ -116,17 +137,56 @@ class IMSRelay:
             raise RuntimeError('PDP interface MTU is too small for the IP family')
         self.context = context
         self.cid = definition.cid
+        return self.start_transport(mux, False)
+
+    def start_shared_ipv4(self, mux, cid, apn):
+        for command in (['ip', '-4', 'route', 'show', 'table', 'all'],
+                        self.adb + ['shell', 'ip', '-4', 'route', 'show', 'table', 'all']):
+            routes = subprocess.run(command, check=True, capture_output=True, text=True, timeout=5).stdout
+            if network_in_routes(self.shared_network, routes):
+                raise RuntimeError('shared IPv4 network conflicts with an existing route')
+        contexts = [(definition, context) for definition, context in active_runtime_contexts(self.at, apn)
+                    if isinstance(context.local, ipaddress.IPv4Address) and (cid is None or definition.cid == cid)]
+        if len(contexts) != 1:
+            raise RuntimeError('expected one active IPv4 PDP for shared relay')
+        definition, context = contexts[0]
+        addresses = subprocess.run(self.adb + ['shell', 'ip', '-o', '-4', 'addr', 'show'], check=True,
+                                   capture_output=True, text=True, timeout=5).stdout
+        routes = subprocess.run(self.adb + ['shell', 'cat', '/proc/net/route'], check=True,
+                                capture_output=True, text=True, timeout=5).stdout
+        match = ipv4_interface(context, addresses, routes, allow_default=True)
+        if match is None:
+            raise RuntimeError('cannot uniquely match shared PDP to device interface')
+        self.interface, _ = match
+        self.mtu = min(int(subprocess.run(self.adb + ['shell', 'cat', f'/sys/class/net/{self.interface}/mtu'],
+                                          check=True, capture_output=True, text=True, timeout=5).stdout), 1400)
+        if self.mtu < 576:
+            raise RuntimeError('PDP interface MTU is too small for IPv4')
+        self.context, self.cid = context, definition.cid
+        self.pdp_address = context.local
+        self.local = ipaddress.IPv4Interface(f'{self.shared_network[2]}/30')
+        self.virtual_gateway = self.shared_network[1]
+        self.shared_ipv4 = True
+        return self.start_transport(mux, True)
+
+    def start_transport(self, mux, shared):
+        context = self.context
         self.port = self.resources.reserve(self.cid, self.local.ip)
         suffix = f'-{self.port}'
         remote = udp = None
         connected = False
         try:
-            deploy = Path(__file__).resolve().parent.parent / 'scripts/deploy-ims-relay.sh'
+            deploy = Path(__file__).resolve().parent.parent / 'scripts' / ('deploy-tun-relay.sh' if shared else 'deploy-ims-relay.sh')
             subprocess.run([str(deploy), self.serial, suffix], check=True, timeout=30,
                            stdout=subprocess.DEVNULL)
-            args = [f'/tmp/zxic-ipv6-relay-run{suffix}.sh', f'/tmp/zxic-ipv6-relay-arm{suffix}',
-                    interface, self.peer, str(self.port), self.host, self.local.ip.packed.hex()]
-            command = shlex.join(args) + '; status=$?; echo "device IMS relay exit status: $status" >&2; exit "$status"'
+            if shared:
+                args = [f'/tmp/zxic-tun-relay-run{suffix}.sh', f'/tmp/zxic-tun-relay-arm{suffix}',
+                        f'zxic{self.port}', self.interface, self.peer, str(self.port), self.host,
+                        str(self.local.ip), str(self.virtual_gateway), str(self.mtu)]
+            else:
+                args = [f'/tmp/zxic-ipv6-relay-run{suffix}.sh', f'/tmp/zxic-ipv6-relay-arm{suffix}',
+                        self.interface, self.peer, str(self.port), self.host, self.local.ip.packed.hex()]
+            command = shlex.join(args) + '; status=$?; echo "device IP relay exit status: $status" >&2; exit "$status"'
             remote = self.remote = subprocess.Popen(self.adb + ['shell', command])
             udp = self.udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             udp.bind((self.host, 0))

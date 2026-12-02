@@ -76,7 +76,8 @@ def main():
             if config.get('vendor_apn_write') is True:
                 vendor_control = VendorAPNControl(serial, config['peer'])
             relay_factory = lambda: IMSRelay(at, serial, config['host'], config['peer'], config['port'],
-                                             router_pool=router_pool, resources=relay_resources, activator=activator)
+                                             router_pool=router_pool, resources=relay_resources, activator=activator,
+                                             shared_ipv4=config.get('shared_ipv4'))
         wds = WDS(at, wda, relay_factory, vendor_profiles, vendor_control, activator)
         control = Control(cat, wms, voice, wds, wda, uim, nas)
         mode_control = (serial, config['peer']) if vendor_control is not None else None

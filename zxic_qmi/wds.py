@@ -384,16 +384,20 @@ class WDS:
                 raise RuntimeError('IMS PDP is inactive' if activity is False else 'IMS PDP activity is unknown')
             candidates = runtime_contexts(self.at.at(f'AT+CGCONTRDP={context.cid}'))
             family = address.version
+            source = relay.pdp_address if getattr(relay, 'shared_ipv4', False) is True else address.ip
             current = [item for item in candidates
                        if item.cid == context.cid and item.bearer_id == context.bearer_id
                        and item.apn.casefold() == context.apn.casefold()
                        and item.local is not None and item.local.version == family
-                       and (item.local == address.ip or
+                       and (item.local == source or
                             (family == 6 and item.local.is_link_local and
                              item.local.packed[8:] == address.ip.packed[8:]))]
             if len(current) != 1:
                 raise RuntimeError('IMS PDP runtime no longer matches relay address')
             values = qmi_runtime_tlvs(current[0], family, address)
+            if getattr(relay, 'shared_ipv4', False) is True:
+                values = [(tag, value) for tag, value in values if tag != 0x20]
+                values.append((0x20, relay.virtual_gateway.packed[::-1]))
             if family == 6:
                 values.append((0x26, ipaddress.IPv6Address('fe80::1').packed + b'\x80'))
             elif not any(tag == 0x20 for tag, _ in values):
