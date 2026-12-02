@@ -119,14 +119,17 @@ int run(int argc, char **argv) {
     message("READY\n");
     for (;;) {
         long r;
+        int retry_rpm = 0;
         for (i = 0; i < count; i++) for (side = 0; side < 2; side++) {
             struct flow *src = &pairs[i].flow[side], *dst = &pairs[i].flow[1 - side];
             struct pollfd *p = &fds[i * 2 + side];
             p->fd = pairs[i].fd[side];
-            p->events = (src->start == src->end ? POLLIN : 0) | (dst->start < dst->end ? POLLOUT : 0);
+            p->events = (src->start == src->end ? POLLIN : 0) |
+                        (side && dst->start < dst->end ? POLLOUT : 0);
+            if (!side && dst->start < dst->end) retry_rpm = 1;
             p->revents = 0;
         }
-        r = call(168, (long)fds, count * 2, -1);
+        r = call(168, (long)fds, count * 2, retry_rpm ? 25 : -1);
         if (r == -4) continue;
         if (r < 0) { message("poll failed\n"); goto done; }
         for (i = 0; i < count; i++) for (side = 0; side < 2; side++) {
@@ -143,7 +146,7 @@ int run(int argc, char **argv) {
                 src->start = 0; src->end = (int)r;
                 if (flush(&pairs[i], i, 1 - side) < 0) goto done;
             }
-            if ((p->revents & POLLOUT) && flush(&pairs[i], i, side) < 0) goto done;
+            if ((!side || (p->revents & POLLOUT)) && flush(&pairs[i], i, side) < 0) goto done;
         }
     }
 done:

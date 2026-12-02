@@ -10,6 +10,38 @@ from pathlib import Path
 
 
 class RPMUSBMultiTest(unittest.TestCase):
+    def test_rpm_eagain_and_partial_writes_without_pollout(self):
+        project = Path(__file__).resolve().parent.parent
+        with tempfile.TemporaryDirectory() as directory:
+            binary = str(Path(directory) / 'relay')
+            shim = str(Path(directory) / 'shim.so')
+            subprocess.run(['cc', '-DZXIC_HOST_TEST', '-O2', '-Wall', '-Wextra', '-Werror',
+                            str(project / 'experiments/rpm_usb_multi.c'), '-o', binary], check=True)
+            subprocess.run(['cc', '-shared', '-fPIC', '-Wall', '-Wextra', '-Werror',
+                            str(project / 'tests/rpm_no_pollout.c'), '-ldl', '-o', shim], check=True)
+            ports = [pty.openpty() for _ in range(2)]
+            for _, slave in ports:
+                tty.setraw(slave)
+            env = dict(os.environ, LD_PRELOAD=shim)
+            process = subprocess.Popen([binary, *(os.ttyname(slave) for _, slave in ports)],
+                                       stderr=subprocess.PIPE, env=env)
+            try:
+                self.assertEqual(process.stderr.readline(), b'READY\n')
+                message = b'AT+CGDCONT?\r'
+                os.write(ports[1][0], message)
+                received = bytearray()
+                while len(received) < len(message):
+                    self.assertTrue(select.select([ports[0][0]], [], [], 2)[0])
+                    received.extend(os.read(ports[0][0], len(message) - len(received)))
+                self.assertEqual(received, message)
+            finally:
+                process.kill()
+                process.wait()
+                process.stderr.close()
+                for master, slave in ports:
+                    os.close(master)
+                    os.close(slave)
+
     def test_two_independent_bidirectional_ports_and_disconnect(self):
         source = Path(__file__).resolve().parent.parent / 'experiments/rpm_usb_multi.c'
         with tempfile.TemporaryDirectory() as directory:
