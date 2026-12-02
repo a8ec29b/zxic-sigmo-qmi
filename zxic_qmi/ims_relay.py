@@ -85,6 +85,12 @@ class IMSRelay:
         if (self.activator is not None and apn.casefold() == 'ims' and
                 not any(context.local is not None for _, context in contexts)):
             contexts = self.activator.acquire(cid)
+        elif (self.activator is not None and apn.casefold() != 'ims' and
+              hasattr(self.activator, 'acquire_data') and
+              not any(context.local is not None for _, context in contexts)):
+            if family != 4:
+                raise RuntimeError('automatic data PDP activation currently requires IPv4')
+            contexts = self.activator.acquire_data(apn, cid)
         if len({definition.cid for definition, _ in contexts}) != 1:
             raise RuntimeError('expected one active IMS PDP')
         if family not in (None, 4, 6):

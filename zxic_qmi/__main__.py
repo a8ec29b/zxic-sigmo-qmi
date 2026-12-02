@@ -20,7 +20,7 @@ from .wds import WDS
 from .wda import WDA
 from .ussd import VoiceUSSD
 from .ims_relay import IMSRelay, RelayResources
-from .ims_activate import IMSActivator
+from .ims_activate import DataActivator, IMSActivator
 from .qmap_router import QmapRouterPool
 from .vendor_apn import read_vendor_apns
 from .vendor_apn_control import VendorAPNControl
@@ -71,7 +71,12 @@ def main():
             band_write = config.get('vendor_band_write') is True
             router_pool = QmapRouterPool()
             relay_resources = RelayResources(config['port'])
-            activator = IMSActivator(at, serial, config.get('release_ims') is True) if config.get('activate_ims') is True else None
+            if config.get('activate_data') is True:
+                if config.get('activate_ims') is not True or config.get('shared_ipv4'):
+                    raise ValueError('activate_data requires activate_ims and no shared_ipv4')
+                activator = DataActivator(at, serial, config.get('release_ims') is True)
+            elif config.get('activate_ims') is True:
+                activator = IMSActivator(at, serial, config.get('release_ims') is True)
             vendor_profiles = lambda: read_vendor_apns(serial)
             if config.get('vendor_apn_write') is True:
                 vendor_control = VendorAPNControl(serial, config['peer'])

@@ -108,7 +108,7 @@ class IMSActivator:
             return
         if activity is None:
             raise RuntimeError('IMS PDP activity is unknown')
-        contexts = [(item, context) for item, context in active_runtime_contexts(self.at, 'ims')
+        contexts = [(item, context) for item, context in active_runtime_contexts(self.at, None)
                     if item.cid == cid]
         if not self.created[cid].issubset(self.identity(contexts)):
             self.created.pop(cid)
@@ -126,3 +126,53 @@ class IMSActivator:
         if context_activity(self.at.at('AT+CGACT?')).get(cid) is not False:
             raise RuntimeError('IMS PDP deactivation was not confirmed')
         print(f'IMS PDP {cid} 已释放。', flush=True)
+
+
+class DataActivator(IMSActivator):
+    """Experimental independent, unauthenticated IPv4v6 PDP activation."""
+
+    def __init__(self, at, serial, release_on_stop=False):
+        super().__init__(at, serial, release_on_stop)
+        self.data_attempted = False
+
+    def acquire_data(self, apn, cid=None):
+        if not re.fullmatch(r'[A-Za-z0-9.-]{1,100}', apn) or apn.casefold() == 'ims':
+            raise ValueError('invalid data APN')
+        definitions = context_definitions(self.at.at('AT+CGDCONT?'))
+        activity = context_activity(self.at.at('AT+CGACT?'))
+        ims = [item for item in definitions if item.apn.casefold() == 'ims']
+        if len(ims) != 1 or activity.get(ims[0].cid) is not True:
+            raise RuntimeError('IMS PDP must be active before data activation')
+        if any(item.cid not in activity for item in definitions):
+            raise RuntimeError('PDP activity is unknown')
+        if cid is not None:
+            raise RuntimeError('cannot request a specific CID for data activation')
+        if self.data_attempted:
+            raise RuntimeError('data activation already attempted; outcome is not confirmed')
+        active_before = {key for key, value in activity.items() if value}
+        deploy = Path(__file__).resolve().parent.parent / 'scripts/deploy-ims-activate.sh'
+        subprocess.run([str(deploy), self.serial], check=True, timeout=30, stdout=subprocess.DEVNULL)
+        self.data_attempted = True
+        result = subprocess.run(['adb', '-s', self.serial, 'shell',
+                                 f'/tmp/zxic-ims-activate data {apn}; status=$?; echo; echo ZXIC_ACTIVATE_STATUS:$status'],
+                                timeout=25, capture_output=True, text=True)
+        match = re.search(r'(?m)^ZXIC_ACTIVATE_STATUS:(\d+)\s*$', result.stdout)
+        if result.returncode != 0 or not match:
+            raise RuntimeError('data activation result unknown')
+        status = int(match.group(1))
+        if status != 0:
+            raise RuntimeError(f'data activation result not confirmed: {status}')
+        deadline = time.monotonic() + 15
+        while True:
+            contexts = [(item, context) for item, context in active_runtime_contexts(self.at, apn)
+                        if context.local is not None]
+            ids = {item.cid for item, _ in contexts}
+            if len(ids) == 1 and not ids & active_before:
+                created_cid = ids.pop()
+                self.created[created_cid] = self.identity(contexts)
+                self.data_attempted = False
+                print(f'数据 PDP {created_cid} 运行时地址已就绪。', flush=True)
+                return contexts
+            if time.monotonic() >= deadline:
+                raise RuntimeError('data PDP did not become uniquely ready')
+            time.sleep(1)

@@ -1,0 +1,70 @@
+import ipaddress
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from zxic_qmi.ims_activate import DataActivator
+
+
+class AT:
+    def __init__(self, ims_active=True):
+        self.ims_active = ims_active
+
+    def at(self, command):
+        if command == 'AT+CGDCONT?':
+            return '+CGDCONT: 1,"IPV4V6","web"\n+CGDCONT: 2,"IPV4V6","ims"\n+CGDCONT: 3,"IPV4V6","cmhk"\nOK'
+        if command == 'AT+CGACT?':
+            return f'+CGACT: 1,1\n+CGACT: 2,{int(self.ims_active)}\n+CGACT: 3,0\nOK'
+        raise AssertionError(command)
+
+
+class DataActivatorTests(unittest.TestCase):
+    def setUp(self):
+        self.at = AT()
+        self.activator = DataActivator(self.at, 'device', True)
+        self.contexts = [(SimpleNamespace(cid=3), SimpleNamespace(
+            cid=3, bearer_id=7, apn='cmhk', local=ipaddress.ip_address('10.1.2.3')))]
+
+    def test_records_new_cid_after_confirmed_activation(self):
+        result = SimpleNamespace(returncode=0, stdout='ZXIC_ACTIVATE_STATUS:0\n')
+        with (patch('zxic_qmi.ims_activate.subprocess.run', return_value=result) as run,
+              patch('zxic_qmi.ims_activate.active_runtime_contexts', return_value=self.contexts)):
+            self.assertEqual(self.activator.acquire_data('cmhk'), self.contexts)
+        self.assertIn('data cmhk;', run.call_args.args[0][-1])
+        self.assertEqual(self.activator.created[3], self.activator.identity(self.contexts))
+        self.assertFalse(self.activator.data_attempted)
+
+    def test_refuses_to_overwrite_inactive_ims_or_request_specific_cid(self):
+        with patch('zxic_qmi.ims_activate.subprocess.run') as run:
+            self.at.ims_active = False
+            with self.assertRaisesRegex(RuntimeError, 'IMS PDP must be active'):
+                self.activator.acquire_data('cmhk')
+            self.at.ims_active = True
+            with self.assertRaisesRegex(RuntimeError, 'specific CID'):
+                self.activator.acquire_data('cmhk', 3)
+            with self.assertRaises(ValueError):
+                self.activator.acquire_data('cmhk;reboot')
+        run.assert_not_called()
+
+    def test_uncertain_result_cannot_be_retried_or_claimed(self):
+        result = SimpleNamespace(returncode=0, stdout='ZXIC_ACTIVATE_STATUS:5\n')
+        with patch('zxic_qmi.ims_activate.subprocess.run', return_value=result) as run:
+            with self.assertRaisesRegex(RuntimeError, 'not confirmed'):
+                self.activator.acquire_data('cmhk')
+            with self.assertRaisesRegex(RuntimeError, 'already attempted'):
+                self.activator.acquire_data('cmhk')
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(self.activator.created, {})
+
+    def test_existing_active_cid_is_not_claimed(self):
+        self.contexts[0][0].cid = 1
+        with (patch('zxic_qmi.ims_activate.subprocess.run', return_value=SimpleNamespace(returncode=0, stdout='ZXIC_ACTIVATE_STATUS:0\n')),
+              patch('zxic_qmi.ims_activate.active_runtime_contexts', return_value=self.contexts),
+              patch('zxic_qmi.ims_activate.time.monotonic', side_effect=[0, 16])):
+            with self.assertRaisesRegex(RuntimeError, 'uniquely ready'):
+                self.activator.acquire_data('cmhk')
+        self.assertEqual(self.activator.created, {})
+
+
+if __name__ == '__main__':
+    unittest.main()
