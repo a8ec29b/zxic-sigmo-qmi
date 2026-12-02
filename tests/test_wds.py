@@ -30,6 +30,36 @@ class AT:
 
 
 class WDSTest(unittest.TestCase):
+    def test_failed_disconnect_cleanup_notifies_and_does_not_abort_other_sessions(self):
+        context, = runtime_contexts('+CGCONTRDP: 2,6,"ims","fe80::1"')
+        address = ipaddress.IPv6Interface('2001:db8::1/64')
+        first = Mock(running=False)
+        first.close.side_effect = RuntimeError('relay did not stop')
+        second = Mock(running=False)
+        wds = WDS(AT())
+        wds.sessions[1] = (1, first, context, address)
+        wds.sessions[2] = (2, second, context, address)
+        with self.assertLogs(level='WARNING'):
+            indications = wds.poll_events(0)
+        self.assertEqual([frame[5] for frame in indications], [1, 2])
+        self.assertEqual(wds.disconnected, {1, 2})
+        second.close.assert_called_once()
+        self.assertEqual(wds.poll_events(5), [])
+
+    def test_failed_stale_cleanup_preserves_disconnected_state(self):
+        context, = runtime_contexts('+CGCONTRDP: 2,6,"ims","fe80::1"')
+        address = ipaddress.IPv6Interface('2001:db8::1/64')
+        relay = Mock(running=False)
+        relay.close.side_effect = RuntimeError('relay did not stop')
+        wds = WDS(AT())
+        wds.sessions[1] = (1, relay, context, address)
+        wds.disconnected.add(1)
+        with self.assertLogs(level='WARNING'):
+            with self.assertRaises(Unsupported):
+                wds.request(2, 0x20, {})
+        self.assertIn(1, wds.sessions)
+        self.assertIn(1, wds.disconnected)
+
     def test_failed_relay_close_retains_session_until_cleanup_succeeds(self):
         context, = runtime_contexts('+CGCONTRDP: 2,6,"ims","fe80::1"')
         address = ipaddress.IPv6Interface('2001:db8::1/64')

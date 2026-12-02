@@ -126,7 +126,10 @@ class WDS:
                                 body = struct.pack('<BHHH', 4, 0, 0x8C, len(payload)) + payload
                                 indications.append(struct.pack('<BHBBB', 1, len(body) + 5, 0x80, 1, client) + body)
                 continue
-            session[1].close()
+            try:
+                session[1].close()
+            except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as error:
+                logging.warning('cannot close disconnected WDS relay: %s', error)
             self.disconnected.add(client)
             self.runtime_snapshots.pop(client, None)
             if client in self.suppressed:
@@ -172,8 +175,9 @@ class WDS:
                         self.end_session(owner)
                     except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as error:
                         logging.warning('cannot release WDS session: %s', error)
-                    self.disconnected.discard(owner)
-                    self.runtime_snapshots.pop(owner, None)
+                    else:
+                        self.disconnected.discard(owner)
+                        self.runtime_snapshots.pop(owner, None)
             if self.relay_factory is None or client in self.sessions:
                 raise Unsupported()
             mux = self.bindings.get(client)
