@@ -9,7 +9,7 @@ from test_uim import decode_response
 from zxic_qmi.control import Control
 from zxic_qmi.qmux import translate
 from zxic_qmi.wds import WDS
-from zxic_qmi.vendor_apn import parse_vendor_apns
+from zxic_qmi.vendor_apn import VendorAPN, parse_vendor_apns
 from zxic_qmi.wda import WDA
 from zxic_qmi.pdp import runtime_contexts
 from zxic_qmi.uim import Malformed, Unsupported
@@ -30,6 +30,54 @@ class AT:
 
 
 class WDSTest(unittest.TestCase):
+    def test_profile_snapshot_matches_visible_dual_stack_profiles(self):
+        first = VendorAPN(0, 4, 'example', 'internet', 'none', '', 'IPv4v6')
+        second = VendorAPN(0, 6, 'example', 'internet', 'none', '', 'IPv4v6')
+        wds = WDS(AT(), vendor_control=Mock())
+        wds.profiles = Mock(return_value=([], {128: first, 129: second}))
+        snapshot = wds.profile_snapshot()
+        self.assertEqual(set(snapshot), {128})
+        self.assertEqual(snapshot[128], (first, second))
+
+    def test_profile_change_subscription_reports_filtered_changes(self):
+        wds = WDS(AT())
+        snapshots = [{1: 'old', 2: 'unchanged'}, {1: 'new', 3: 'created'},
+                     {1: 'new', 3: 'created'}]
+        wds.profile_snapshot = Mock(side_effect=snapshots)
+        wds.request(1, 0xA7, {0x10: bytes([3, 0, 1, 0, 2, 0, 3])})
+        wds.request(1, 0x03, {0x19: b'\x01'})
+        events = wds.poll_events(0)
+        self.assertEqual([frame[13:] for frame in events], [
+            bytes.fromhex('100300000103'), bytes.fromhex('100300000202'),
+            bytes.fromhex('100300000301')])
+        self.assertEqual(wds.poll_events(10), [])
+        wds.release(1)
+        self.assertEqual(wds.poll_events(20), [])
+        self.assertEqual(wds.profile_snapshot.call_count, 3)
+
+    def test_profile_monitor_keeps_baseline_after_read_failure(self):
+        wds = WDS(AT())
+        wds.profile_snapshot = Mock(side_effect=[{1: 'old'}, RuntimeError('read failed'), {1: 'new'}])
+        wds.request(1, 0xA7, {0x10: b'\x01\x00\x01'})
+        wds.request(1, 0x03, {0x19: b'\x01'})
+        with self.assertLogs(level='WARNING'):
+            self.assertEqual(wds.poll_events(0), [])
+        self.assertEqual(wds.poll_events(10)[0][13:], bytes.fromhex('100300000103'))
+
+    def test_profile_subscription_rejects_bad_filter_and_cleans_up(self):
+        wds = WDS(AT())
+        with self.assertRaises(Malformed):
+            wds.request(1, 0xA7, {0x10: b'\x02\x00\x01'})
+        with self.assertRaises(Unsupported):
+            wds.request(1, 0xA7, {0x10: b'\x01\x01\x01'})
+        wds.request(1, 0xA7, {0x10: b'\x01\x00\x01'})
+        wds.request(1, 3, {0x19: b'\x01'})
+        wds.request(1, 3, {0x19: b'\x00'})
+        self.assertNotIn(1, wds.profile_clients)
+        self.assertNotIn(1, wds.profile_snapshots)
+        wds.release(1)
+        self.assertNotIn(1, wds.profile_filters)
+
     def test_failed_disconnect_cleanup_notifies_and_does_not_abort_other_sessions(self):
         context, = runtime_contexts('+CGCONTRDP: 2,6,"ims","fe80::1"')
         address = ipaddress.IPv6Interface('2001:db8::1/64')
@@ -217,7 +265,8 @@ class WDSTest(unittest.TestCase):
 
     def test_status_subscription_validation_is_atomic(self):
         wds = WDS(AT())
-        with self.assertRaises(Unsupported):
+        wds.profile_snapshot = Mock(side_effect=RuntimeError('read failed'))
+        with self.assertRaisesRegex(RuntimeError, 'read failed'):
             wds.request(1, 3, {0x11: b'\x01', 0x19: b'\x01'})
         with self.assertRaises(Malformed):
             wds.request(1, 3, {0x12: b'\x02'})

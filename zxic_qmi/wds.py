@@ -27,6 +27,44 @@ class WDS:
         self.suppressed = set()
         self.extended = set()
         self.runtime_snapshots = {}
+        self.profile_filters = {}
+        self.profile_clients = set()
+        self.profile_snapshots = {}
+        self.next_profile_poll = 0
+
+    def profile_snapshot(self):
+        definitions, vendor = self.profiles()
+        snapshot = {item.cid: item for item in definitions}
+        snapshot.update({index: (item, vendor.get(index + 1) if item.family == 4 and
+                                vendor_families(item, vendor) == {4, 6} else None)
+                         for index, item in vendor.items()
+                         if not (self.vendor_control is not None and item.family == 6 and
+                                 vendor_families(item, vendor) == {4, 6})})
+        return snapshot
+
+    def poll_profile_events(self, now):
+        if not self.profile_clients or now < self.next_profile_poll:
+            return []
+        self.next_profile_poll = now + 10
+        try:
+            current = self.profile_snapshot()
+        except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as error:
+            logging.warning('cannot poll WDS profiles: %s', error)
+            return []
+        indications = []
+        for client in self.profile_clients:
+            previous = self.profile_snapshots.get(client, current)
+            for index in sorted(self.profile_filters.get(client, set())):
+                before, after = previous.get(index), current.get(index)
+                if before == after:
+                    continue
+                change = 1 if before is None else 2 if after is None else 3
+                if change:
+                    payload = struct.pack('<BHBBB', 0x10, 3, 0, index, change)
+                    body = struct.pack('<BHHH', 4, 0, 0xA8, len(payload)) + payload
+                    indications.append(struct.pack('<BHBBB', 1, len(body) + 5, 0x80, 1, client) + body)
+            self.profile_snapshots[client] = current
+        return indications
 
     def profiles(self):
         definitions = context_definitions(self.at.at('AT+CGDCONT?'))
@@ -92,11 +130,15 @@ class WDS:
         self.suppressed.discard(client)
         self.extended.discard(client)
         self.runtime_snapshots.pop(client, None)
+        self.profile_filters.pop(client, None)
+        self.profile_clients.discard(client)
+        self.profile_snapshots.pop(client, None)
 
     def poll_events(self, now=None):
         now = time.monotonic() if now is None else now
+        indications = self.poll_profile_events(now)
         if not self.sessions or now < self.next_status_poll:
-            return []
+            return indications
         self.next_status_poll = now + 5
         activity = {}
         if any(session[1].running for session in self.sessions.values()):
@@ -107,7 +149,6 @@ class WDS:
                 activity = context_activity(response)
             except (RuntimeError, ValueError) as error:
                 logging.warning('cannot poll WDS PDP status: %s', error)
-        indications = []
         for client, session in self.sessions.items():
             if client in self.disconnected:
                 continue
@@ -160,8 +201,13 @@ class WDS:
             for value in tlvs.values():
                 if len(value) != 1 or value[0] not in (0, 1):
                     raise Malformed()
-            if tlvs.get(0x19) == b'\x01':
-                raise Unsupported()
+            if 0x19 in tlvs:
+                if tlvs[0x19] == b'\x01' and client not in self.profile_clients:
+                    self.profile_snapshots[client] = self.profile_snapshot()
+                    self.profile_clients.add(client)
+                elif tlvs[0x19] == b'\x00':
+                    self.profile_clients.discard(client)
+                    self.profile_snapshots.pop(client, None)
             if 0x11 in tlvs:
                 (self.suppressed.add if tlvs[0x11] == b'\x01' else self.suppressed.discard)(client)
             if 0x12 in tlvs:
@@ -169,6 +215,20 @@ class WDS:
                 (self.extended.add if tlvs[0x12] == b'\x01' else self.extended.discard)(client)
                 if was_enabled != (client in self.extended):
                     self.runtime_snapshots.pop(client, None)
+            return []
+        if message == 0xA7:
+            if set(tlvs) != {0x10}:
+                raise Unsupported()
+            value = tlvs[0x10]
+            if not value or len(value) != 1 + 2 * value[0]:
+                raise Malformed()
+            profiles = [(value[i], value[i + 1]) for i in range(1, len(value), 2)]
+            if any(kind != 0 for kind, _ in profiles):
+                raise Unsupported()
+            if client in self.profile_clients:
+                snapshot = self.profile_snapshot()
+                self.profile_snapshots[client] = snapshot
+            self.profile_filters[client] = {index for _, index in profiles}
             return []
         if message == 0x20:
             logging.info('WDS start client=%d mux=%s family=%s tags=%s', client,
