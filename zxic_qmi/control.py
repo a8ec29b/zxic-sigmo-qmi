@@ -33,7 +33,8 @@ class Control:
             if service not in self.clients:
                 raise Unsupported()
             for client in range(1, 256):
-                if client not in self.clients[service]:
+                if (client not in self.clients[service] and
+                        (service != 1 or not self.wds.client_in_use(client))):
                     self.clients[service].add(client)
                     return [(1, bytes([service, client]))]
             raise RuntimeError('QMI client IDs exhausted')

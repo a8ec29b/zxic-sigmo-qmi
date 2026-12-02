@@ -74,6 +74,9 @@ class WDS:
         if self.activator is not None and not any(other[2].cid == cid for other in self.sessions.values()):
             self.activator.release(cid, interface, address)
 
+    def client_in_use(self, client):
+        return client in self.sessions
+
     def release(self, client):
         try:
             self.end_session(client)
