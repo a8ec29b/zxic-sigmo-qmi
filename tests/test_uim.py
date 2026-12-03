@@ -6,6 +6,7 @@ import os
 import sqlite3
 from contextlib import redirect_stdout
 from io import StringIO
+from unittest.mock import patch
 
 from zxic_qmi.qmux import Request, translate
 from zxic_qmi.control import Control
@@ -560,11 +561,11 @@ class UIMTest(unittest.TestCase):
 
     def test_truncated_profile_list_recovers_only_matching_prefix(self):
         class ProfileAT:
-            def __init__(self, mismatch=False):
+            def __init__(self, mismatch=False, status='9000'):
                 self.commands = []
-                self.responses = iter(('6105', 'BF2D0611226104', '33449000',
+                self.responses = iter(('6105', 'BF2D0611226104', '3344' + status,
                                        '6105', 'BF2D0611996104' if mismatch else 'BF2D0611226104',
-                                       '334455669000'))
+                                       '33445566' + status))
 
             def at(self, command):
                 self.commands.append(command)
@@ -576,8 +577,8 @@ class UIMTest(unittest.TestCase):
 
         query = bytes.fromhex('81E2910010BF2D0D5C0B5A4F9F70909192939495B7')
         get = bytes.fromhex('81C0000005')
-        for mismatch in (False, True):
-            at = ProfileAT(mismatch)
+        for mismatch, status in ((False, '9000'), (False, '9101'), (True, '9000')):
+            at = ProfileAT(mismatch, status)
             uim = UIM(at)
             uim.channels.add(1)
             uim.euicc_channels.add(1)
@@ -591,6 +592,19 @@ class UIMTest(unittest.TestCase):
                     self.assertEqual(send(uim, bytes.fromhex('81C0000004')), bytes.fromhex('334455669000'))
             self.assertEqual(sum('E2910010BF2D' in command for command in at.commands), 2)
             uim.shutdown(close_channels=False)
+
+    def test_failed_profile_continuation_discards_partial_list(self):
+        at = FakeAT()
+        uim = UIM(at)
+        uim.channels.add(1)
+        uim.profile_reads[1] = (b'query', b'prefix')
+        command = bytes.fromhex('81C0000000')
+        tlvs = {0x10: b'\x01', 0x02: len(command).to_bytes(2, 'little') + command}
+        with patch.object(uim, '_send_command', side_effect=TimeoutError('unknown result')):
+            with self.assertRaises(TimeoutError):
+                uim.send(tlvs)
+        self.assertNotIn(1, uim.profile_reads)
+        uim.shutdown(close_channels=False)
 
     def test_recovered_profile_remainder_respects_get_response_lengths(self):
         uim = UIM(FakeAT())

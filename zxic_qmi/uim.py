@@ -723,7 +723,11 @@ class UIM:
         eid_response = (channel in self.eid_pending and
                         command[1:] == bytes.fromhex('C0000015'))
         self.eid_pending.discard(channel)
-        response = self._send_command(command)
+        try:
+            response = self._send_command(command)
+        except (OSError, RuntimeError, ValueError):
+            self.profile_reads.pop(channel, None)
+            raise
         profile_query = (channel in self.euicc_channels and command[1:] ==
                          bytes.fromhex('E2910010BF2D0D5C0B5A4F9F70909192939495B7'))
         if profile_query:
@@ -735,7 +739,7 @@ class UIM:
             else:
                 self.profile_reads.pop(channel)
                 data = prefix + response[:-2]
-                if response[-2:] == b'\x90\x00' and self.profile_truncated(data):
+                if (response[-2:] == b'\x90\x00' or response[-2] == 0x91) and self.profile_truncated(data):
                     logging.warning('truncated eUICC profile list; repeating read-only query')
                     full = self.read_profile_list(query)
                     if not full.startswith(prefix):
@@ -782,7 +786,8 @@ class UIM:
         data = bytearray(response[:-2])
         for _ in range(256):
             if response[-2] not in (0x61, 0x9f):
-                if response[-2:] != b'\x90\x00' or self.profile_size(data) != len(data):
+                if ((response[-2:] != b'\x90\x00' and response[-2] != 0x91) or
+                        self.profile_size(data) != len(data)):
                     raise RuntimeError('cannot recover eUICC profile list')
                 return bytes(data)
             response = self._send_command(bytes([query[0], 0xc0, 0, 0, response[-1]]))
