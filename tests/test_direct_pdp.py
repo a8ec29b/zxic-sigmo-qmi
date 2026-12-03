@@ -311,6 +311,32 @@ class DirectPDPTest(unittest.TestCase):
                 activator.acquire_data('cmhk', family=4)
         self.assertEqual(sum(command.startswith('AT+CGDCONT=3,') for command in at.commands), 1)
 
+    def test_create_and_delete_inactive_mapped_profile(self):
+        class ProfileAT:
+            def __init__(self):
+                self.defined = False
+
+            def at(self, command):
+                if command == 'AT+CGACT?':
+                    return '+CGACT: 1,1\r\n' + ('+CGACT: 3,0\r\n' if self.defined else '') + 'OK'
+                if command == 'AT+CGDCONT?':
+                    return '+CGDCONT: 1,"IPV4V6","web"\r\n' + ('+CGDCONT: 3,"IPV4V6","cmhk"\r\n' if self.defined else '') + 'OK'
+                if command == 'AT+CGDCONT=3,"IPV4V6","cmhk",,0,0,0,0,0,0':
+                    self.defined = True
+                    return 'OK'
+                if command == 'AT+CGDCONT=3':
+                    self.defined = False
+                    return 'OK'
+                raise AssertionError(command)
+
+        at = ProfileAT()
+        activator = DirectPDPActivator(at, 'serial', {'3': 'wan3'}, create_profiles=True)
+        self.assertEqual(activator.create_profile('cmhk', 'IPV4V6'), 3)
+        self.assertTrue(at.defined)
+        activator.delete_profile(3)
+        self.assertFalse(at.defined)
+        self.assertEqual(activator.pending, set())
+
 
 if __name__ == '__main__':
     unittest.main()

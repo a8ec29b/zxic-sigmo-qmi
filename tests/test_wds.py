@@ -30,6 +30,20 @@ class AT:
 
 
 class WDSTest(unittest.TestCase):
+    def test_direct_profile_create_and_delete_reject_unrepresentable_fields(self):
+        control = Mock()
+        control.create_profile.return_value = 3
+        wds = WDS(AT(), direct_profiles=control)
+        fields = {1: b'\0', 0x11: b'\x03', 0x14: b'cmhk'}
+        self.assertEqual(wds.request(1, 0x27, fields), [(1, b'\0\x03')])
+        control.create_profile.assert_called_once_with('cmhk', 'IPV4V6')
+        self.assertEqual(wds.request(1, 0x29, {1: b'\0\x03'}), [])
+        control.delete_profile.assert_called_once_with(3)
+        for tag, value in ((0x10, b'name'), (0x1d, b'\x01'), (0x1b, b'user'),
+                           (0x2f, b'\x01'), (0xdd, b'\x01' + bytes(7))):
+            with self.subTest(tag=tag), self.assertRaises(Unsupported):
+                wds.request(1, 0x27, fields | {tag: value})
+
     def test_direct_profile_update_translates_apn_and_pdp_type(self):
         control = Mock()
         wds = WDS(AT(), direct_profiles=control)

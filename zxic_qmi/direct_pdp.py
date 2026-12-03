@@ -41,6 +41,47 @@ class DirectPDPActivator(IMSActivator):
             raise RuntimeError('direct IMS activation supports IPv4 only')
         return self._acquire_ipv4('ims', cid, allow_create=False)
 
+    def create_profile(self, apn, pdp_type):
+        if not self.create_profiles:
+            raise RuntimeError('direct profile creation is disabled')
+        if not re.fullmatch(r'[A-Za-z0-9.-]{1,100}', apn) or apn.casefold() == 'ims':
+            raise ValueError('invalid data APN')
+        if pdp_type not in ('IP', 'IPV6', 'IPV4V6'):
+            raise ValueError('unsupported PDP type')
+        definitions = context_definitions(self.at.at('AT+CGDCONT?'))
+        activities = context_activity(self.at.at('AT+CGACT?'))
+        if not activities:
+            raise RuntimeError('PDP activity is unknown')
+        available = set(self.interfaces) - {item.cid for item in definitions} - self.pending - self.created.keys()
+        available = {cid for cid in available if activities.get(cid) is not True}
+        if not available:
+            raise RuntimeError('no mapped PDP profile is available')
+        cid = min(available)
+        self.pending.add(cid)
+        self.at.at(f'AT+CGDCONT={cid},"{pdp_type}","{apn}",,0,0,0,0,0,0')
+        matches = [item for item in context_definitions(self.at.at('AT+CGDCONT?')) if item.cid == cid]
+        if len(matches) != 1 or (matches[0].pdp_type, matches[0].apn) != (pdp_type, apn):
+            raise RuntimeError('direct PDP definition was not confirmed')
+        self.pending.remove(cid)
+        return cid
+
+    def delete_profile(self, cid):
+        if not self.create_profiles or cid not in self.interfaces or cid in self.pending or cid in self.created:
+            raise RuntimeError('PDP profile is not available for deletion')
+        definitions = context_definitions(self.at.at('AT+CGDCONT?'))
+        selected = [item for item in definitions if item.cid == cid]
+        if len(selected) != 1 or selected[0].apn.casefold() == 'ims':
+            raise RuntimeError('PDP profile is not available for deletion')
+        if context_activity(self.at.at('AT+CGACT?')).get(cid) is not False:
+            raise RuntimeError('PDP profile is not confirmed inactive')
+        self.pending.add(cid)
+        self.at.at(f'AT+CGDCONT={cid}')
+        after = context_definitions(self.at.at('AT+CGDCONT?'))
+        if sorted(after, key=lambda item: item.cid) != sorted(
+                (item for item in definitions if item.cid != cid), key=lambda item: item.cid):
+            raise RuntimeError('direct PDP deletion was not confirmed')
+        self.pending.remove(cid)
+
     def update_profile(self, cid, apn=None, pdp_type=None):
         if cid not in self.interfaces or cid in self.pending or cid in self.created:
             raise RuntimeError('PDP profile is not available for modification')

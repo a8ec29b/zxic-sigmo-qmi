@@ -479,6 +479,22 @@ class WDS:
                 raise Unsupported()
             self.vendor_control.set_default(item)
             return []
+        if message == 0x27 and self.direct_profiles is not None:
+            if set(tlvs) - {1, 0x10, 0x11, 0x14, 0x1b, 0x1c, 0x1d, 0x2f, 0xdd}:
+                raise Unsupported()
+            for tag, size in ((1, 1), (0x11, 1), (0x1d, 1), (0x2f, 1), (0xdd, 8)):
+                if tag in tlvs and len(tlvs[tag]) != size:
+                    raise Malformed()
+            if (tlvs[1] != b'\0' or tlvs.get(0x10, b'') or tlvs.get(0x1b, b'') or
+                    tlvs.get(0x1c, b'') or tlvs.get(0x1d, b'\0') != b'\0' or
+                    tlvs.get(0x2f, b'\0') != b'\0' or tlvs.get(0xdd, bytes(8)) != bytes(8)):
+                raise Unsupported()
+            types = {0: 'IP', 2: 'IPV6', 3: 'IPV4V6'}
+            pdp_type = types.get(tlvs.get(0x11, b'\0')[0])
+            if pdp_type is None or 0x14 not in tlvs:
+                raise Unsupported()
+            cid = self.direct_profiles.create_profile(tlvs[0x14].decode('ascii'), pdp_type)
+            return [(1, bytes((0, cid)))]
         if message == 0x27 and self.vendor_control is not None:
             if set(tlvs) - {1, 0x10, 0x11, 0x14, 0x1b, 0x1c, 0x1d, 0x2f, 0xdd}:
                 raise Unsupported()
@@ -547,6 +563,14 @@ class WDS:
                 changes['authentication'] = ('none', 'pap', 'chap', 'pap_chap')[tlvs[0x1d][0]]
             if changes:
                 self.vendor_control.update(item, changes)
+            return []
+        if message == 0x29 and self.direct_profiles is not None:
+            profile = tlvs[1]
+            if len(profile) != 2:
+                raise Malformed()
+            if set(tlvs) != {1} or profile[0] != 0:
+                raise Unsupported()
+            self.direct_profiles.delete_profile(profile[1])
             return []
         if message == 0x29 and self.vendor_control is not None:
             profile = tlvs[1]
