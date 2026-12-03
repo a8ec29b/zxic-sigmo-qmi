@@ -126,6 +126,19 @@ class IMSRelayTests(unittest.TestCase):
                 relay.start(1, family=4, apn='cmhk')
         activator.release_reservation_safely.assert_called_once_with(3, contexts)
 
+    def test_direct_ims_interface_query_failure_attempts_cleanup(self):
+        ipv4, = runtime_contexts('+CGCONTRDP: 2,5,"ims","10.0.0.1"')
+        contexts = [(SimpleNamespace(cid=2), ipv4)]
+        activator = MagicMock()
+        activator.acquire_ims.return_value = contexts
+        relay = IMSRelay(MagicMock(), 'serial', '192.0.2.1', '192.0.2.2', 1234, activator=activator)
+        with (patch('zxic_qmi.ims_relay.active_runtime_contexts', return_value=[]),
+              patch('zxic_qmi.ims_relay.subprocess.run', side_effect=OSError('ADB unavailable'))):
+            with self.assertRaisesRegex(OSError, 'ADB unavailable'):
+                relay.start(1, cid=2, family=4)
+        activator.acquire_ims.assert_called_once_with(2, 4)
+        activator.release_reservation_safely.assert_called_once_with(2, contexts)
+
     def test_multiple_active_ims_contexts_remain_ambiguous(self):
         relay = IMSRelay(MagicMock(), 'serial', '192.0.2.1', '192.0.2.2', 1234)
         contexts = [(SimpleNamespace(cid=2), object()), (SimpleNamespace(cid=3), object())]

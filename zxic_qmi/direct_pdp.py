@@ -36,6 +36,11 @@ class DirectPDPActivator(IMSActivator):
     def acquire(self, cid=None):
         raise RuntimeError('direct IMS activation is not implemented')
 
+    def acquire_ims(self, cid, family):
+        if family != 4:
+            raise RuntimeError('direct IMS activation supports IPv4 only')
+        return self._acquire_ipv4('ims', cid, allow_create=False)
+
     def update_profile(self, cid, apn=None, pdp_type=None):
         if cid not in self.interfaces or cid in self.pending or cid in self.created:
             raise RuntimeError('PDP profile is not available for modification')
@@ -73,12 +78,15 @@ class DirectPDPActivator(IMSActivator):
     def acquire_data(self, apn, cid=None, family=None):
         if family != 4 or not apn or apn.casefold() == 'ims':
             raise RuntimeError('direct PDP activation supports IPv4 data only')
+        return self._acquire_ipv4(apn, cid, allow_create=self.create_profiles)
+
+    def _acquire_ipv4(self, apn, cid, allow_create):
         existing = context_definitions(self.at.at('AT+CGDCONT?'))
         definitions = [item for item in existing
                        if item.apn.casefold() == apn.casefold() and item.cid in self.interfaces
                        and (cid is None or item.cid == cid) and item.pdp_type in ('IP', 'IPV4V6')]
         create = False
-        if not definitions and self.create_profiles and cid is None:
+        if not definitions and allow_create and cid is None:
             if not re.fullmatch(r'[A-Za-z0-9.-]{1,100}', apn):
                 raise ValueError('invalid data APN')
             unused = set(self.interfaces) - {item.cid for item in existing} - self.pending - self.created.keys()

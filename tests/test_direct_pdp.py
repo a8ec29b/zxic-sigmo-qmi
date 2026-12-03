@@ -69,6 +69,19 @@ class DirectPDPTest(unittest.TestCase):
         self.assertEqual(self.activator.created, {})
         self.assertNotIn('AT+CGDCONT=3', self.at.commands)
 
+    def test_ims_uses_existing_definition_and_releases(self):
+        original = self.at.at
+        def ims_at(command, timeout=None):
+            return original(command, timeout).replace('cmhk', 'ims')
+        with patch.object(self.at, 'at', side_effect=ims_at), \
+             patch.object(self.activator, 'device', side_effect=self.device):
+            contexts = self.activator.acquire_ims(3, 4)
+            self.activator.release(3, 'wan3', contexts[0][1].local)
+        self.assertFalse(self.at.active or self.address or self.up)
+        self.assertFalse(any(command.startswith('AT+CGDCONT=') for command in self.at.commands))
+        with self.assertRaisesRegex(RuntimeError, 'IPv4 only'):
+            self.activator.acquire_ims(3, 6)
+
     def test_shutdown_retry_skips_attached_then_releases_unattached(self):
         with patch.object(self.activator, 'device', side_effect=self.device):
             self.activator.acquire_data('cmhk', family=4)
