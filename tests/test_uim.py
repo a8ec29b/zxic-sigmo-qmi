@@ -558,6 +558,53 @@ class UIMTest(unittest.TestCase):
         uim.open({0x10: b'\x02\xa0\x00'})
         self.assertEqual(dict(uim.send(tlvs))[0x10], b'\x04\x00\x12\x34\x91\x0b')
 
+    def test_truncated_profile_list_recovers_only_matching_prefix(self):
+        class ProfileAT:
+            def __init__(self, mismatch=False):
+                self.commands = []
+                self.responses = iter(('6105', 'BF2D0611226104', '33449000',
+                                       '6105', 'BF2D0611996104' if mismatch else 'BF2D0611226104',
+                                       '334455669000'))
+
+            def at(self, command):
+                self.commands.append(command)
+                response = next(self.responses)
+                return f'+ZSIM: {len(response)},{response},0\r\nOK\r\n'
+
+        def send(uim, command):
+            return dict(uim.send({0x10: b'\x01', 0x02: len(command).to_bytes(2, 'little') + command}))[0x10][2:]
+
+        query = bytes.fromhex('81E2910010BF2D0D5C0B5A4F9F70909192939495B7')
+        get = bytes.fromhex('81C0000005')
+        for mismatch in (False, True):
+            at = ProfileAT(mismatch)
+            uim = UIM(at)
+            uim.channels.add(1)
+            uim.euicc_channels.add(1)
+            self.assertEqual(send(uim, query), bytes.fromhex('6105'))
+            self.assertEqual(send(uim, get), bytes.fromhex('BF2D0611226104'))
+            with self.assertLogs(level='WARNING'):
+                if mismatch:
+                    with self.assertRaisesRegex(RuntimeError, 'changed during recovery'):
+                        send(uim, bytes.fromhex('81C0000004'))
+                else:
+                    self.assertEqual(send(uim, bytes.fromhex('81C0000004')), bytes.fromhex('334455669000'))
+            self.assertEqual(sum('E2910010BF2D' in command for command in at.commands), 2)
+            uim.shutdown(close_channels=False)
+
+    def test_recovered_profile_remainder_respects_get_response_lengths(self):
+        uim = UIM(FakeAT())
+        uim.channels.add(1)
+        uim.profile_remainders[1] = b'a' * 300
+        get = bytes.fromhex('81C0000000')
+        tlvs = {0x10: b'\x01', 0x02: len(get).to_bytes(2, 'little') + get}
+        self.assertEqual(dict(uim.send(tlvs))[0x10][2:], b'a' * 256 + b'\x61\x2c')
+        get = bytes.fromhex('81C000002C')
+        tlvs[0x02] = len(get).to_bytes(2, 'little') + get
+        self.assertEqual(dict(uim.send(tlvs))[0x10][2:], b'a' * 44 + b'\x90\x00')
+        self.assertNotIn(1, uim.profile_remainders)
+        uim.shutdown(close_channels=False)
+
     def test_corrupted_eid_response_retries_only_the_read_only_query(self):
         eid = bytes.fromhex('BF3E125A10') + bytes.fromhex('89' * 16) + b'\x90\x00'
         class EIDAT(FakeAT):

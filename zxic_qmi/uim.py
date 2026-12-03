@@ -61,6 +61,8 @@ class UIM:
         self.channel_clients = {}
         self.uncertain_closes = set()
         self.eid_pending = set()
+        self.profile_reads = {}
+        self.profile_remainders = {}
         self.event_clients = {}
         self.event_snapshot = None
         self.event_iccid = b''
@@ -162,6 +164,8 @@ class UIM:
                     self.channel_clients.clear()
                     self.uncertain_closes.clear()
                     self.eid_pending.clear()
+                    self.profile_reads.clear()
+                    self.profile_remainders.clear()
                     self.event_iccid = b''
                     self.event_pin = None
                 elif iccid:
@@ -665,6 +669,8 @@ class UIM:
         self.channels.remove(channel)
         self.euicc_channels.discard(channel)
         self.eid_pending.discard(channel)
+        self.profile_reads.pop(channel, None)
+        self.profile_remainders.pop(channel, None)
         self.channel_clients.pop(channel, None)
         self.uncertain_closes.discard(channel)
         return []
@@ -686,6 +692,13 @@ class UIM:
         if cla & 0x40:
             raise Unsupported()
         command = bytes([(cla & 0xFC) | channel]) + command[1:]
+        continuation = len(command) == 5 and command[1:4] == b'\xc0\x00\x00'
+        if continuation and channel in self.profile_remainders:
+            response = self.profile_response(channel, command[4])
+            return [(0x10, struct.pack('<H', len(response)) + response)]
+        if not continuation:
+            self.profile_reads.pop(channel, None)
+            self.profile_remainders.pop(channel, None)
         if len(command) == 39 and command[1:5] == b'\x88\x00\x81\x22' and command[5] == 16 and command[22] == 16:
             command += b'\x00'
         if command[1] == 0x88:
@@ -711,6 +724,24 @@ class UIM:
                         command[1:] == bytes.fromhex('C0000015'))
         self.eid_pending.discard(channel)
         response = self._send_command(command)
+        profile_query = (channel in self.euicc_channels and command[1:] ==
+                         bytes.fromhex('E2910010BF2D0D5C0B5A4F9F70909192939495B7'))
+        if profile_query:
+            self.profile_reads[channel] = (command, b'')
+        if (profile_query or continuation) and channel in self.profile_reads:
+            query, prefix = self.profile_reads[channel]
+            if response[-2] in (0x61, 0x9f):
+                self.profile_reads[channel] = (query, prefix + response[:-2])
+            else:
+                self.profile_reads.pop(channel)
+                data = prefix + response[:-2]
+                if response[-2:] == b'\x90\x00' and self.profile_truncated(data):
+                    logging.warning('truncated eUICC profile list; repeating read-only query')
+                    full = self.read_profile_list(query)
+                    if not full.startswith(prefix):
+                        raise RuntimeError('eUICC profile list changed during recovery')
+                    self.profile_remainders[channel] = full[len(prefix):]
+                    response = self.profile_response(channel, command[4] if continuation else 0)
         if eid_read and response == b'\x61\x15':
             self.eid_pending.add(channel)
         if (eid_response and len(response) == 23 and response[-2:] == b'\x90\x00' and
@@ -728,6 +759,45 @@ class UIM:
             # Preserve the application data for the LPA, which expects 9000.
             response = response[:-2] + b'\x90\x00'
         return [(0x10, struct.pack('<H', len(response)) + response)]
+
+    @staticmethod
+    def profile_size(data):
+        if len(data) < 3 or data[:2] != b'\xbf\x2d':
+            return None
+        size = data[2]
+        if size < 0x80:
+            return 3 + size
+        count = size & 0x7f
+        if count not in (1, 2) or len(data) < 3 + count:
+            return None
+        return 3 + count + int.from_bytes(data[3:3 + count], 'big')
+
+    @classmethod
+    def profile_truncated(cls, data):
+        size = cls.profile_size(data)
+        return size is not None and len(data) < size
+
+    def read_profile_list(self, query):
+        response = self._send_command(query)
+        data = bytearray(response[:-2])
+        for _ in range(256):
+            if response[-2] not in (0x61, 0x9f):
+                if response[-2:] != b'\x90\x00' or self.profile_size(data) != len(data):
+                    raise RuntimeError('cannot recover eUICC profile list')
+                return bytes(data)
+            response = self._send_command(bytes([query[0], 0xc0, 0, 0, response[-1]]))
+            data.extend(response[:-2])
+        raise RuntimeError('eUICC profile list recovery exceeded segment limit')
+
+    def profile_response(self, channel, le):
+        remaining = self.profile_remainders[channel]
+        length = le or 256
+        chunk, remaining = remaining[:length], remaining[length:]
+        if remaining:
+            self.profile_remainders[channel] = remaining
+            return chunk + bytes([0x61, min(len(remaining), 256) % 256])
+        del self.profile_remainders[channel]
+        return chunk + b'\x90\x00'
 
     def _send_command(self, command):
         data = command.hex().upper()
