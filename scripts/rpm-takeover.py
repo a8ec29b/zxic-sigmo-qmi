@@ -71,7 +71,7 @@ def main():
             except (BrokenPipeError, subprocess.TimeoutExpired):
                 process.terminate()
                 process.wait(timeout=5)
-        print('已请求设备恢复原厂后台。', flush=True)
+        print('接管控制已结束；请检查设备恢复状态。', flush=True)
 
 
 if __name__ == '__main__':
