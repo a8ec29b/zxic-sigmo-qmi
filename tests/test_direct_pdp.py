@@ -177,6 +177,52 @@ class DirectPDPTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             DirectPDPActivator(self.at, 'serial', {'3': 'wan3;reboot'})
 
+    def test_update_profile_preserves_other_parameters_and_reads_back(self):
+        class ProfileAT:
+            def __init__(self):
+                self.apn = 'cmhk'
+                self.commands = []
+
+            def at(self, command):
+                self.commands.append(command)
+                if command == 'AT+CGACT?':
+                    return '+CGACT: 3,0\r\nOK\r\n'
+                if command == 'AT+CGDCONT?':
+                    return f'+CGDCONT: 3,"IPV4V6","{self.apn}","0.0.0.0",0,0,0,0,1,1\r\nOK\r\n'
+                if command == 'AT+CGDCONT=3,"IPV4V6","internet",,0,0,0,0,1,1':
+                    self.apn = 'internet'
+                    return 'OK\r\n'
+                raise AssertionError(command)
+
+        at = ProfileAT()
+        DirectPDPActivator(at, 'serial', {'3': 'wan3'}).update_profile(3, 'internet')
+        self.assertEqual(at.apn, 'internet')
+        self.assertEqual(at.commands[-1], 'AT+CGDCONT?')
+
+    def test_update_profile_rejects_active_context(self):
+        self.at.active = True
+        with self.assertRaisesRegex(RuntimeError, 'not confirmed inactive'):
+            self.activator.update_profile(3, 'internet')
+        self.assertEqual(self.at.commands, ['AT+CGACT?'])
+
+    def test_update_profile_detects_changed_extra_parameters(self):
+        class ProfileAT:
+            def __init__(self):
+                self.modified = False
+
+            def at(self, command):
+                if command == 'AT+CGACT?':
+                    return '+CGACT: 3,0\r\nOK\r\n'
+                if command == 'AT+CGDCONT?':
+                    apn = 'internet' if self.modified else 'cmhk'
+                    extra = '1' if self.modified else '0'
+                    return f'+CGDCONT: 3,"IPV4V6","{apn}","0.0.0.0",0,0,0,0,0,{extra}\r\nOK\r\n'
+                self.modified = True
+                return 'OK\r\n'
+
+        with self.assertRaisesRegex(RuntimeError, 'not confirmed'):
+            DirectPDPActivator(ProfileAT(), 'serial', {'3': 'wan3'}).update_profile(3, 'internet')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -15,7 +15,7 @@ class PDPChanged(RuntimeError):
 
 
 class WDS:
-    def __init__(self, at, wda=None, relay_factory=None, vendor_profiles=None, vendor_control=None, activator=None):
+    def __init__(self, at, wda=None, relay_factory=None, vendor_profiles=None, vendor_control=None, activator=None, direct_profiles=None):
         self.at = at
         self.wda = wda
         self.bindings = {}
@@ -24,6 +24,7 @@ class WDS:
         self.vendor_profiles = vendor_profiles
         self.vendor_control = vendor_control
         self.activator = activator
+        self.direct_profiles = direct_profiles
         self.sessions = {}
         self.next_handle = 1
         self.disconnected = set()
@@ -501,6 +502,21 @@ class WDS:
             index = self.vendor_control.create(name, apn, {item.cid for item in definitions},
                                                authentication, username, password, pdp_type)
             return [(1, bytes((0, 128 + 2 * index + (pdp_type == 'IPv6'))))]
+        if message == 0x28 and self.direct_profiles is not None:
+            if set(tlvs) - {1, 0x11, 0x14} or not ({0x11, 0x14} & set(tlvs)):
+                raise Unsupported()
+            profile = tlvs[1]
+            if len(profile) != 2 or (0x11 in tlvs and len(tlvs[0x11]) != 1):
+                raise Malformed()
+            if profile[0] != 0:
+                raise Unsupported()
+            types = {0: 'IP', 2: 'IPV6', 3: 'IPV4V6'}
+            pdp_type = types.get(tlvs[0x11][0]) if 0x11 in tlvs else None
+            if 0x11 in tlvs and pdp_type is None:
+                raise Unsupported()
+            apn = tlvs[0x14].decode('ascii') if 0x14 in tlvs else None
+            self.direct_profiles.update_profile(profile[1], apn, pdp_type)
+            return []
         if message == 0x28 and self.vendor_control is not None:
             if set(tlvs) - {1, 0x10, 0x11, 0x14, 0x1b, 0x1c, 0x1d}:
                 raise Unsupported()

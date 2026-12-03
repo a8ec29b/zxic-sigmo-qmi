@@ -1,4 +1,5 @@
 """Experimental direct AT activation for predefined IPv4 PDP contexts."""
+import csv
 import ipaddress
 import logging
 import re
@@ -33,6 +34,40 @@ class DirectPDPActivator(IMSActivator):
 
     def acquire(self, cid=None):
         raise RuntimeError('direct IMS activation is not implemented')
+
+    def update_profile(self, cid, apn=None, pdp_type=None):
+        if cid not in self.interfaces or cid in self.pending or cid in self.created:
+            raise RuntimeError('PDP profile is not available for modification')
+        if context_activity(self.at.at('AT+CGACT?')).get(cid) is not False:
+            raise RuntimeError('PDP profile is not confirmed inactive')
+        response = self.at.at('AT+CGDCONT?')
+        rows = [next(csv.reader([line.split(':', 1)[1].strip()], skipinitialspace=True, strict=True))
+                for line in response.splitlines() if line.strip().startswith('+CGDCONT:')]
+        rows = [row for row in rows if row and row[0].strip() == str(cid)]
+        if len(rows) != 1 or len(rows[0]) != 10:
+            raise RuntimeError('PDP profile parameters are not supported')
+        row = rows[0]
+        address = row[3].strip()
+        zero_address = not address or all(part == '0' for part in address.split('.'))
+        if (row[2].casefold() == 'ims' or not zero_address or
+                not all(re.fullmatch(r'\d+', value.strip()) for value in row[4:])):
+            raise RuntimeError('PDP profile parameters are not supported')
+        apn = row[2] if apn is None else apn
+        pdp_type = row[1].upper() if pdp_type is None else pdp_type
+        if not re.fullmatch(r'[A-Za-z0-9.-]{1,100}', apn) or apn.casefold() == 'ims':
+            raise ValueError('invalid data APN')
+        if pdp_type not in ('IP', 'IPV6', 'IPV4V6'):
+            raise ValueError('unsupported PDP type')
+        parameters = ','.join(value.strip() for value in row[4:])
+        self.at.at(f'AT+CGDCONT={cid},"{pdp_type}","{apn}",,{parameters}')
+        response = self.at.at('AT+CGDCONT?')
+        rows = [next(csv.reader([line.split(':', 1)[1].strip()], skipinitialspace=True, strict=True))
+                for line in response.splitlines() if line.strip().startswith('+CGDCONT:')]
+        matches = [item for item in rows if item and item[0].strip() == str(cid)]
+        if (len(matches) != 1 or len(matches[0]) != 10 or
+                (matches[0][1].upper(), matches[0][2]) != (pdp_type, apn) or
+                [v.strip() for v in matches[0][4:]] != [v.strip() for v in row[4:]]):
+            raise RuntimeError('PDP profile modification was not confirmed')
 
     def acquire_data(self, apn, cid=None, family=None):
         if family != 4 or not apn or apn.casefold() == 'ims':

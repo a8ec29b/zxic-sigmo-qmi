@@ -30,6 +30,14 @@ class AT:
 
 
 class WDSTest(unittest.TestCase):
+    def test_direct_profile_update_translates_apn_and_pdp_type(self):
+        control = Mock()
+        wds = WDS(AT(), direct_profiles=control)
+        self.assertEqual(wds.request(1, 0x28, {1: b'\0\x03', 0x14: b'internet', 0x11: b'\x03'}), [])
+        control.update_profile.assert_called_once_with(3, 'internet', 'IPV4V6')
+        with self.assertRaises(Unsupported):
+            wds.request(1, 0x28, {1: b'\0\x03', 0x1d: b'\x01'})
+
     def test_profile_snapshot_matches_visible_dual_stack_profiles(self):
         first = VendorAPN(0, 4, 'example', 'internet', 'none', '', 'IPv4v6')
         second = VendorAPN(0, 6, 'example', 'internet', 'none', '', 'IPv4v6')

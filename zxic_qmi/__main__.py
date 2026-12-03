@@ -93,7 +93,8 @@ def main():
             relay_factory = lambda: IMSRelay(at, serial, config['host'], config['peer'], config['port'],
                                              router_pool=router_pool, resources=relay_resources, activator=activator,
                                              shared_ipv4=config.get('shared_ipv4'))
-        wds = WDS(at, wda, relay_factory, vendor_profiles, vendor_control, activator)
+        wds = WDS(at, wda, relay_factory, vendor_profiles, vendor_control, activator,
+                  direct_profiles=activator if isinstance(activator, DirectPDPActivator) else None)
         control = Control(cat, wms, voice, wds, wda, uim, nas)
         mode_control = (serial, config['peer']) if vendor_control is not None else None
         scan = NetworkScan(args.device, mode_control, band_write)
