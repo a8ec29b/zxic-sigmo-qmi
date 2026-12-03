@@ -4,7 +4,7 @@ from unittest.mock import MagicMock, patch
 
 from test_uim import decode_response, request
 from zxic_qmi.dispatch import Dispatcher
-from zxic_qmi.network_scan import NetworkScan, apply_direct_roaming, apply_mode, apply_roaming, attach_command, mode_selection, registration_command, roaming_selection, scan_tlvs
+from zxic_qmi.network_scan import NetworkScan, apply_direct_mode, apply_direct_roaming, apply_mode, apply_roaming, attach_command, mode_selection, registration_command, roaming_selection, scan_tlvs
 from zxic_qmi.qmux import Request
 from zxic_qmi.uim import Malformed, Unsupported
 
@@ -90,7 +90,7 @@ class NetworkScanTest(unittest.TestCase):
         req = Request(3, 1, 9, 0x33, {0x14: b'\xff\0', 0x17: b'\1'})
         with patch('zxic_qmi.network_scan.pathlib.Path.read_text', return_value='0581'), \
                 patch('zxic_qmi.network_scan.subprocess.Popen') as launch:
-            NetworkScan('3-4', direct_roaming=True).start(req)
+            NetworkScan('3-4', direct_network=True).start(req)
         self.assertEqual(launch.call_args.args[0][-2:], ['ROAM-DIRECT:', '255'])
 
     def test_mode_preferences_require_known_permanent_values(self):
@@ -147,6 +147,23 @@ class NetworkScanTest(unittest.TestCase):
             worker = NetworkScan('3-4', ('serial', '192.0.2.1'))
             worker.start(req)
             self.assertEqual(launch.call_args.args[0][-4:], ['MODE:Only_LTE', '16', 'serial', '192.0.2.1'])
+
+    def test_direct_mode_preserves_roaming_and_domain(self):
+        at = MagicMock()
+        at.__enter__.return_value = at
+        at.at.side_effect = ['^SYSCONFIG: 2,12,1,2\r\nOK', 'OK',
+                             '^SYSCONFIG: 17,12,1,2\r\nOK']
+        with patch('zxic_qmi.usb_at.USBAT', return_value=at), \
+                patch('zxic_qmi.bands.capabilities', return_value=(1 << 22, 1)):
+            apply_direct_mode('3-4', 16)
+        self.assertEqual(at.at.call_args_list[1].args, ('AT^SYSCONFIG=17,12,1,2',))
+
+    def test_direct_mode_worker_does_not_require_vendor_control(self):
+        req = Request(3, 1, 9, 0x33, {0x11: b'\x10\0', 0x17: b'\1'})
+        with patch('zxic_qmi.network_scan.pathlib.Path.read_text', return_value='0581'), \
+                patch('zxic_qmi.network_scan.subprocess.Popen') as launch:
+            NetworkScan('3-4', direct_network=True).start(req)
+        self.assertEqual(launch.call_args.args[0][-2:], ['MODE-DIRECT:', '16'])
 
     def test_band_write_requires_explicit_experimental_enable(self):
         req = Request(3, 1, 9, 0x33, {0x12: bytes(8), 0x24: (1).to_bytes(32, 'little'), 0x17: b'\1'})

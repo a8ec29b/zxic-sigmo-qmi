@@ -99,7 +99,7 @@ def main():
         control = Control(cat, wms, voice, wds, wda, uim, nas)
         mode_control = (serial, config['peer']) if vendor_control is not None else None
         scan = NetworkScan(args.device, mode_control, band_write,
-                           direct_roaming=isinstance(activator, DirectPDPActivator))
+                           direct_network=isinstance(activator, DirectPDPActivator))
         dispatcher = Dispatcher(uim, dms, control, nas, cat=cat, wms=wms, scan=scan, voice=voice, wds=wds, wda=wda)
         try:
             with open(args.bridge, 'r+b', buffering=0) as bridge:

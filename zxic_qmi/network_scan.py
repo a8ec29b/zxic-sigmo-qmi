@@ -140,6 +140,27 @@ def apply_direct_roaming(device, preference):
             raise RuntimeError('baseband roaming preference was not confirmed')
 
 
+def apply_direct_mode(device, preference):
+    from .bands import capabilities
+    from .nas import _raw_system_configuration
+    from .usb_at import USBAT
+
+    at = USBAT(device)
+    at.port = 5
+    with at:
+        legacy, lte = capabilities(at)
+        supported = (8 if legacy & (1 << 22) else 0) | (16 if lte else 0)
+        if preference & supported != preference:
+            raise Unsupported()
+        mode, order, roaming, domain = _raw_system_configuration(at)
+        target_mode = {8: 14, 16: 17, 24: 2}[preference]
+        expected = (target_mode, 12 if preference == 24 else order, roaming, domain)
+        if (mode, order, roaming, domain) != expected:
+            at.at('AT^SYSCONFIG=' + ','.join(map(str, expected)), timeout=25)
+        if _raw_system_configuration(at) != expected:
+            raise RuntimeError('baseband network mode was not confirmed')
+
+
 def apply_mode(device, serial, peer, mode, preference):
     from .bands import capabilities
     from .nas import _system_configuration
@@ -225,11 +246,11 @@ def scan_tlvs(response):
 
 
 class NetworkScan:
-    def __init__(self, device, mode_control=None, band_write=False, direct_roaming=False):
+    def __init__(self, device, mode_control=None, band_write=False, direct_network=False):
         self.device = device
         self.mode_control = mode_control
         self.band_write = band_write
-        self.direct_roaming = direct_roaming
+        self.direct_network = direct_network
         self.process = None
         self.request = None
 
@@ -250,14 +271,15 @@ class NetworkScan:
             command = 'BANDS:' + json.dumps({str(tag): value.hex() for tag, value in request.tlvs.items()})
             timeout = '0'
         elif request.message == 0x33 and 0x11 in request.tlvs:
-            if self.mode_control is None:
+            if self.mode_control is None and not self.direct_network:
                 raise Unsupported()
             mode, preference = mode_selection(request.tlvs)
-            command, timeout = 'MODE:' + mode, str(preference)
+            command = 'MODE-DIRECT:' if self.direct_network else 'MODE:' + mode
+            timeout = str(preference)
         elif request.message == 0x33 and 0x14 in request.tlvs:
-            if self.mode_control is None and not self.direct_roaming:
+            if self.mode_control is None and not self.direct_network:
                 raise Unsupported()
-            command = 'ROAM-DIRECT:' if self.direct_roaming else 'ROAM:'
+            command = 'ROAM-DIRECT:' if self.direct_network else 'ROAM:'
             timeout = str(roaming_selection(request.tlvs))
         else:
             command, timeout = registration_command(request.message, request.tlvs), '25'
@@ -310,6 +332,8 @@ if __name__ == '__main__':
             set_selection(at, tlvs)
     elif command.startswith('MODE:'):
         apply_mode(sys.argv[1], sys.argv[4], sys.argv[5], command[5:], timeout)
+    elif command == 'MODE-DIRECT:':
+        apply_direct_mode(sys.argv[1], timeout)
     elif command == 'ROAM:':
         apply_roaming(sys.argv[1], sys.argv[4], sys.argv[5], timeout)
     elif command == 'ROAM-DIRECT:':
