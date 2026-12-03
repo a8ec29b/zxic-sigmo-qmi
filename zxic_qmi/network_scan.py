@@ -124,6 +124,22 @@ def apply_roaming(device, serial, peer, preference):
             time.sleep(0.5)
 
 
+def apply_direct_roaming(device, preference):
+    from .nas import _raw_system_configuration
+    from .usb_at import USBAT
+
+    at = USBAT(device)
+    at.port = 5
+    with at:
+        mode, order, current, domain = _raw_system_configuration(at)
+        target = 1 if preference == 255 else 0
+        expected = (mode, order, target, domain)
+        if current != target:
+            at.at('AT^SYSCONFIG=' + ','.join(map(str, expected)), timeout=25)
+        if _raw_system_configuration(at) != expected:
+            raise RuntimeError('baseband roaming preference was not confirmed')
+
+
 def apply_mode(device, serial, peer, mode, preference):
     from .bands import capabilities
     from .nas import _system_configuration
@@ -209,10 +225,11 @@ def scan_tlvs(response):
 
 
 class NetworkScan:
-    def __init__(self, device, mode_control=None, band_write=False):
+    def __init__(self, device, mode_control=None, band_write=False, direct_roaming=False):
         self.device = device
         self.mode_control = mode_control
         self.band_write = band_write
+        self.direct_roaming = direct_roaming
         self.process = None
         self.request = None
 
@@ -238,9 +255,10 @@ class NetworkScan:
             mode, preference = mode_selection(request.tlvs)
             command, timeout = 'MODE:' + mode, str(preference)
         elif request.message == 0x33 and 0x14 in request.tlvs:
-            if self.mode_control is None:
+            if self.mode_control is None and not self.direct_roaming:
                 raise Unsupported()
-            command, timeout = 'ROAM:', str(roaming_selection(request.tlvs))
+            command = 'ROAM-DIRECT:' if self.direct_roaming else 'ROAM:'
+            timeout = str(roaming_selection(request.tlvs))
         else:
             command, timeout = registration_command(request.message, request.tlvs), '25'
         if self.process is not None:
@@ -294,6 +312,8 @@ if __name__ == '__main__':
         apply_mode(sys.argv[1], sys.argv[4], sys.argv[5], command[5:], timeout)
     elif command == 'ROAM:':
         apply_roaming(sys.argv[1], sys.argv[4], sys.argv[5], timeout)
+    elif command == 'ROAM-DIRECT:':
+        apply_direct_roaming(sys.argv[1], timeout)
     else:
         at = USBAT(sys.argv[1])
         at.port = 5

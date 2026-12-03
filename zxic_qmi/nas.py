@@ -17,12 +17,17 @@ def _registration(response, prefix):
     return next(csv.reader([match.group(1)], skipinitialspace=True))
 
 
-def _system_configuration(at):
+def _raw_system_configuration(at):
     response = at.at('AT^SYSCONFIG?')
-    match = re.search(r'(?m)^\s*\^SYSCONFIG:\s*(\d+)\s*,\s*(\d+)\s*,\s*([01])\s*,\s*\d+\s*$', response)
+    match = re.search(r'(?m)^\s*\^SYSCONFIG:\s*(\d+)\s*,\s*(\d+)\s*,\s*([01])\s*,\s*(\d+)\s*$', response)
     if not match:
         raise Unsupported()
-    return int(match.group(1)), int(match.group(2)), 0xff if match.group(3) == '1' else 0x01
+    return tuple(map(int, match.groups()))
+
+
+def _system_configuration(at):
+    mode, order, roaming, _domain = _raw_system_configuration(at)
+    return mode, order, 0xff if roaming else 0x01
 
 
 def _lte_signal(at):

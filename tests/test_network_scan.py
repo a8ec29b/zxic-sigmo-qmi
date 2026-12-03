@@ -4,7 +4,7 @@ from unittest.mock import MagicMock, patch
 
 from test_uim import decode_response, request
 from zxic_qmi.dispatch import Dispatcher
-from zxic_qmi.network_scan import NetworkScan, apply_mode, apply_roaming, attach_command, mode_selection, registration_command, roaming_selection, scan_tlvs
+from zxic_qmi.network_scan import NetworkScan, apply_direct_roaming, apply_mode, apply_roaming, attach_command, mode_selection, registration_command, roaming_selection, scan_tlvs
 from zxic_qmi.qmux import Request
 from zxic_qmi.uim import Malformed, Unsupported
 
@@ -67,6 +67,31 @@ class NetworkScanTest(unittest.TestCase):
             worker = NetworkScan('3-4', ('serial', '192.0.2.1'))
             worker.start(req)
             self.assertEqual(launch.call_args.args[0][-4:], ['ROAM:', '255', 'serial', '192.0.2.1'])
+
+    def test_direct_roaming_preserves_other_sysconfig_fields(self):
+        at = MagicMock()
+        at.__enter__.return_value = at
+        at.at.side_effect = ['^SYSCONFIG: 2,12,1,2\r\nOK', 'OK',
+                             '^SYSCONFIG: 2,12,0,2\r\nOK']
+        with patch('zxic_qmi.usb_at.USBAT', return_value=at):
+            apply_direct_roaming('3-4', 1)
+        self.assertEqual(at.at.call_args_list[1].args, ('AT^SYSCONFIG=2,12,0,2',))
+
+    def test_direct_roaming_rejects_mismatched_readback(self):
+        at = MagicMock()
+        at.__enter__.return_value = at
+        at.at.side_effect = ['^SYSCONFIG: 2,12,1,2\r\nOK', 'OK',
+                             '^SYSCONFIG: 17,12,0,2\r\nOK']
+        with patch('zxic_qmi.usb_at.USBAT', return_value=at):
+            with self.assertRaisesRegex(RuntimeError, 'not confirmed'):
+                apply_direct_roaming('3-4', 1)
+
+    def test_direct_roaming_worker_does_not_require_vendor_control(self):
+        req = Request(3, 1, 9, 0x33, {0x14: b'\xff\0', 0x17: b'\1'})
+        with patch('zxic_qmi.network_scan.pathlib.Path.read_text', return_value='0581'), \
+                patch('zxic_qmi.network_scan.subprocess.Popen') as launch:
+            NetworkScan('3-4', direct_roaming=True).start(req)
+        self.assertEqual(launch.call_args.args[0][-2:], ['ROAM-DIRECT:', '255'])
 
     def test_mode_preferences_require_known_permanent_values(self):
         for bits, target in ((8, 'Only_WCDMA'), (16, 'Only_LTE'), (24, 'NETWORK_auto')):
