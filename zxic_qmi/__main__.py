@@ -78,7 +78,8 @@ def main():
             if direct is not None:
                 if config.get('shared_ipv4') or config.get('activate_data') or config.get('activate_ims'):
                     raise ValueError('direct_pdp cannot be combined with other activation paths')
-                activator = DirectPDPActivator(at, serial, direct['interfaces'], direct.get('prefix', 24))
+                activator = DirectPDPActivator(at, serial, direct['interfaces'], direct.get('prefix', 24),
+                                               direct.get('create_profiles') is True)
             elif config.get('activate_data') is True:
                 if config.get('activate_ims') is not True or config.get('shared_ipv4'):
                     raise ValueError('activate_data requires activate_ims and no shared_ipv4')

@@ -223,6 +223,49 @@ class DirectPDPTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'not confirmed'):
             DirectPDPActivator(ProfileAT(), 'serial', {'3': 'wan3'}).update_profile(3, 'internet')
 
+    def test_create_missing_profile_on_mapped_idle_cid(self):
+        class NewProfileAT(AT):
+            def __init__(self):
+                super().__init__()
+                self.defined = False
+
+            def at(self, command, timeout=None):
+                if command == 'AT+CGDCONT?':
+                    return super().at(command, timeout) if self.defined else '+CGDCONT: 1,"IPV4V6","web"\r\nOK\r\n'
+                if command == 'AT+CGDCONT=3,"IPV4V6","cmhk",,0,0,0,0,0,0':
+                    self.commands.append(command)
+                    self.defined = True
+                    return 'OK\r\n'
+                return super().at(command, timeout)
+
+        at = NewProfileAT()
+        activator = DirectPDPActivator(at, 'serial', {'3': 'wan3'}, create_profiles=True)
+        with patch.object(activator, 'device', side_effect=self.device):
+            contexts = activator.acquire_data('cmhk', family=4)
+            activator.release(3, 'wan3', contexts[0][1].local)
+        self.assertTrue(at.defined)
+        self.assertIn('AT+CGDCONT=3,"IPV4V6","cmhk",,0,0,0,0,0,0', at.commands)
+        self.assertFalse(at.active)
+
+    def test_create_profile_unknown_outcome_is_not_retried(self):
+        class UnknownProfileAT(AT):
+            def at(self, command, timeout=None):
+                if command == 'AT+CGDCONT?':
+                    return '+CGDCONT: 1,"IPV4V6","web"\r\nOK\r\n'
+                if command.startswith('AT+CGDCONT=3,'):
+                    self.commands.append(command)
+                    raise TimeoutError('result unknown')
+                return super().at(command, timeout)
+
+        at = UnknownProfileAT()
+        activator = DirectPDPActivator(at, 'serial', {'3': 'wan3'}, create_profiles=True)
+        with patch.object(activator, 'device', side_effect=self.device):
+            with self.assertRaises(TimeoutError):
+                activator.acquire_data('cmhk', family=4)
+            with self.assertRaisesRegex(RuntimeError, 'cannot identify'):
+                activator.acquire_data('cmhk', family=4)
+        self.assertEqual(sum(command.startswith('AT+CGDCONT=3,') for command in at.commands), 1)
+
 
 if __name__ == '__main__':
     unittest.main()

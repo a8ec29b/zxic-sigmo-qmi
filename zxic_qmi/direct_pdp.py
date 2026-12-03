@@ -1,4 +1,4 @@
-"""Experimental direct AT activation for predefined IPv4 PDP contexts."""
+"""Experimental direct AT activation for IPv4 PDP contexts."""
 import csv
 import ipaddress
 import logging
@@ -14,7 +14,7 @@ from .usb_at import ATCommandError
 class DirectPDPActivator(IMSActivator):
     """Own a configured CID/interface pair for one bridge process lifetime."""
 
-    def __init__(self, at, serial, interfaces, prefix=24):
+    def __init__(self, at, serial, interfaces, prefix=24, create_profiles=False):
         super().__init__(at, serial, release_on_stop=True)
         self.interfaces = {int(cid): name for cid, name in interfaces.items()}
         if (not self.interfaces or any(not 1 <= cid <= 255 or
@@ -27,6 +27,7 @@ class DirectPDPActivator(IMSActivator):
             raise ValueError('invalid direct PDP IPv4 prefix')
         self.pending = set()
         self.configured = {}
+        self.create_profiles = create_profiles
 
     def device(self, *args):
         return subprocess.run(['adb', '-s', self.serial, 'shell', *args], check=True,
@@ -71,17 +72,31 @@ class DirectPDPActivator(IMSActivator):
 
     def acquire_data(self, apn, cid=None, family=None):
         if family != 4 or not apn or apn.casefold() == 'ims':
-            raise RuntimeError('direct PDP activation supports predefined IPv4 data only')
-        definitions = [item for item in context_definitions(self.at.at('AT+CGDCONT?'))
+            raise RuntimeError('direct PDP activation supports IPv4 data only')
+        existing = context_definitions(self.at.at('AT+CGDCONT?'))
+        definitions = [item for item in existing
                        if item.apn.casefold() == apn.casefold() and item.cid in self.interfaces
                        and (cid is None or item.cid == cid) and item.pdp_type in ('IP', 'IPV4V6')]
-        if len(definitions) != 1:
+        create = False
+        if not definitions and self.create_profiles and cid is None:
+            if not re.fullmatch(r'[A-Za-z0-9.-]{1,100}', apn):
+                raise ValueError('invalid data APN')
+            unused = set(self.interfaces) - {item.cid for item in existing} - self.pending - self.created.keys()
+            if unused:
+                target = min(unused)
+                create = True
+        if not create and len(definitions) != 1:
             raise RuntimeError('cannot identify one mapped predefined PDP')
-        target = definitions[0].cid
+        if not create:
+            target = definitions[0].cid
         interface = self.interfaces[target]
         if target in self.pending or target in self.created:
             raise RuntimeError('PDP activation outcome or ownership already recorded')
-        if context_activity(self.at.at('AT+CGACT?')).get(target) is not False:
+        activities = context_activity(self.at.at('AT+CGACT?'))
+        if not activities:
+            raise RuntimeError('PDP activity is unknown')
+        activity = activities.get(target)
+        if (not create and activity is not False) or (create and activity is True):
             raise RuntimeError('mapped PDP is not confirmed inactive')
         link = self.device('ip', '-o', 'link', 'show', interface)
         match = re.search(r'<([^>]*)>', link)
@@ -93,6 +108,12 @@ class DirectPDPActivator(IMSActivator):
             if re.search(r'\bdev\s+' + re.escape(interface) + r'(?:\s|$)', routes):
                 raise RuntimeError('mapped interface already has routes')
         self.pending.add(target)
+        if create:
+            self.at.at(f'AT+CGDCONT={target},"IPV4V6","{apn}",,0,0,0,0,0,0')
+            definitions = [item for item in context_definitions(self.at.at('AT+CGDCONT?'))
+                           if item.cid == target]
+            if len(definitions) != 1 or (definitions[0].apn, definitions[0].pdp_type) != (apn, 'IPV4V6'):
+                raise RuntimeError('direct PDP definition was not confirmed')
         try:
             self.at.at(f'AT+CGACT=1,{target}', timeout=25)
         except ATCommandError:
