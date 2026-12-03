@@ -10,6 +10,7 @@ import socket
 import stat
 import struct
 import subprocess
+import sys
 import time
 
 
@@ -160,6 +161,68 @@ class ProxySupervisor:
         return self.status()
 
 
+class TakeoverSupervisor:
+    def __init__(self, device, log):
+        self.device, self.log = device, log
+        self.child = None
+        self.ready = False
+        self.event_read, self.event_write = os.pipe()
+        os.set_blocking(self.event_read, False)
+        self.event_buffer = b''
+
+    def status(self):
+        running = self.child is not None and self.child.poll() is None
+        return {'running': running, 'ready': running and self.ready,
+                'pid': self.child.pid if self.child is not None else None,
+                'exit_code': self.child.poll() if self.child is not None else None}
+
+    def start(self):
+        if self.status()['running']:
+            return self.status()
+        self.events()
+        root = Path(__file__).resolve().parent.parent
+        config = json.loads((root / '.experimental-ims-relay.json').read_text())
+        if not isinstance(config.get('direct_pdp'), dict):
+            raise RuntimeError('接管需要先配置 direct_pdp 数据路径')
+        serial = (Path('/sys/bus/usb/devices') / self.device / 'serial').read_text().strip()
+        if not serial:
+            raise RuntimeError('无法读取设备 ADB 序列号')
+        self.ready = False
+        env = os.environ | {'ZXIC_TAKEOVER_EVENTS': str(self.event_write),
+                            'ZXIC_TAKEOVER_OWNER_PID': str(os.getpid())}
+        self.child = subprocess.Popen([sys.executable, str(root / 'scripts/rpm-takeover.py'), serial],
+                                      stdout=self.log, stderr=subprocess.STDOUT, env=env,
+                                      pass_fds=(self.event_write,), start_new_session=True)
+        return self.status()
+
+    def events(self):
+        try:
+            self.event_buffer += os.read(self.event_read, 4096)
+        except BlockingIOError:
+            pass
+        lines = self.event_buffer.split(b'\n')
+        self.event_buffer = lines.pop()
+        became_ready = False
+        for event in lines:
+            if event == b'ready':
+                became_ready = not self.ready
+                self.ready = True
+            elif event == b'lost':
+                self.ready = False
+                became_ready = False
+        if not self.status()['running']:
+            self.ready = False
+            became_ready = False
+        return became_ready
+
+    def stop(self):
+        if self.status()['running']:
+            self.child.terminate()
+            self.child.wait(timeout=20)
+        self.ready = False
+        return self.status()
+
+
 def recover_sigmo(supervisor, sigmo, log):
     event = supervisor.events()
     if sigmo is None:
@@ -171,6 +234,19 @@ def recover_sigmo(supervisor, sigmo, log):
             print('桥接恢复后已重启受管理的 Sigmo。', file=log, flush=True)
     except (OSError, subprocess.TimeoutExpired) as error:
         print(f'桥接恢复后重启 Sigmo 失败：{error}', file=log, flush=True)
+
+
+def recover_takeover(takeover, supervisor, sigmo, log):
+    if not takeover.events():
+        return
+    try:
+        if sigmo:
+            sigmo.begin_recovery()
+        supervisor.restart()
+        print('设备接管就绪，正在重新启动桥接。', file=log, flush=True)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        print(f'设备接管后重启桥接失败：{error}', file=log, flush=True)
+        takeover.stop()
 
 
 def main():
@@ -227,11 +303,16 @@ def main():
         sigmo_log = os.fdopen(sigmo_fd, 'a', buffering=1) if sigmo_fd is not None else None
         sigmo = SigmoSupervisor(args.sigmo.resolve(), uid, sigmo_log) if sigmo_log else None
         proxy = ProxySupervisor(log)
+        takeover = TakeoverSupervisor(args.device, log)
         try:
             supervisor.start()
             print(f'桥接管理器运行中；日志: {logpath}；按 Ctrl+C 停止。', flush=True)
             while not stopping:
-                recover_sigmo(supervisor, sigmo, log)
+                try:
+                    recover_takeover(takeover, supervisor, sigmo, log)
+                    recover_sigmo(supervisor, sigmo, log)
+                except (OSError, subprocess.TimeoutExpired) as error:
+                    print(f'管理器恢复操作失败：{error}', file=log, flush=True)
                 try:
                     connection, _ = server.accept()
                 except TimeoutError:
@@ -254,6 +335,8 @@ def main():
                             if action != 'status' and sigmo and sigmo.status()['running']:
                                 raise RuntimeError('请先停止受管理的 Sigmo')
                             result = getattr(proxy, action)()
+                        elif command in ('takeover-status', 'takeover-start', 'takeover-stop'):
+                            result = getattr(takeover, command.removeprefix('takeover-'))()
                         else:
                             result = {'error': 'unsupported command'}
                         connection.sendall((json.dumps(result) + '\n').encode())
@@ -272,11 +355,16 @@ def main():
                     proxy.stop()
                 finally:
                     try:
-                        supervisor.stop()
+                        takeover.stop()
                     finally:
-                        os.close(supervisor.event_read)
-                        os.close(supervisor.event_write)
-                        endpoint.unlink(missing_ok=True)
+                        try:
+                            supervisor.stop()
+                        finally:
+                            os.close(takeover.event_read)
+                            os.close(takeover.event_write)
+                            os.close(supervisor.event_read)
+                            os.close(supervisor.event_write)
+                            endpoint.unlink(missing_ok=True)
 
 
 if __name__ == '__main__':

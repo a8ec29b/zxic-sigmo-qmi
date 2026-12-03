@@ -13,6 +13,50 @@ spec.loader.exec_module(module)
 
 
 class SupervisorTest(unittest.TestCase):
+    def test_takeover_events_and_dead_process(self):
+        takeover = module.TakeoverSupervisor('3-4', None)
+        self.addCleanup(os.close, takeover.event_read)
+        self.addCleanup(os.close, takeover.event_write)
+        takeover.child = Mock(pid=45)
+        takeover.child.poll.return_value = None
+        os.write(takeover.event_write, b'ready\n')
+        self.assertTrue(takeover.events())
+        self.assertTrue(takeover.status()['ready'])
+        os.write(takeover.event_write, b'lost\n')
+        self.assertFalse(takeover.events())
+        self.assertFalse(takeover.status()['ready'])
+        os.write(takeover.event_write, b'ready\n')
+        takeover.child.poll.return_value = 1
+        self.assertFalse(takeover.events())
+        self.assertFalse(takeover.status()['ready'])
+
+    def test_takeover_ready_restarts_bridge_and_recovers_sigmo(self):
+        takeover, supervisor, sigmo, log = Mock(), Mock(), Mock(), StringIO()
+        takeover.events.return_value = True
+        module.recover_takeover(takeover, supervisor, sigmo, log)
+        sigmo.begin_recovery.assert_called_once()
+        supervisor.restart.assert_called_once()
+        supervisor.restart.side_effect = OSError('failed')
+        module.recover_takeover(takeover, supervisor, sigmo, log)
+        takeover.stop.assert_called_once()
+
+    def test_takeover_passes_owner_and_event_pipe_to_child(self):
+        takeover = module.TakeoverSupervisor('3-4', None)
+        self.addCleanup(os.close, takeover.event_read)
+        self.addCleanup(os.close, takeover.event_write)
+        child = Mock(pid=45)
+        child.poll.return_value = None
+        def read_text(path):
+            return '{"direct_pdp": {}}' if path.name == '.experimental-ims-relay.json' else 'serial\n'
+        with patch.object(Path, 'read_text', read_text), \
+             patch.object(module.subprocess, 'Popen', return_value=child) as popen:
+            takeover.start()
+            takeover.start()
+        popen.assert_called_once()
+        self.assertEqual(popen.call_args.args[0][-1], 'serial')
+        self.assertEqual(popen.call_args.kwargs['pass_fds'], (takeover.event_write,))
+        self.assertEqual(popen.call_args.kwargs['env']['ZXIC_TAKEOVER_OWNER_PID'], str(os.getpid()))
+
     def test_proxy_lifecycle_owns_only_the_process_it_starts(self):
         proxy = module.ProxySupervisor(None)
         child = Mock(pid=44)

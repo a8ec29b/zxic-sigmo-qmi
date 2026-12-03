@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Temporarily replace the vendor daemon while this host process is alive."""
 import argparse
+import os
 from pathlib import Path
 import selectors
 import signal
@@ -13,6 +14,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('serial', help='ADB serial number')
     args = parser.parse_args()
+    event_fd = int(os.environ['ZXIC_TAKEOVER_EVENTS']) if 'ZXIC_TAKEOVER_EVENTS' in os.environ else None
+    owner = int(os.environ['ZXIC_TAKEOVER_OWNER_PID']) if 'ZXIC_TAKEOVER_OWNER_PID' in os.environ else None
     root = Path(__file__).resolve().parent.parent
     adb = ['adb', '-s', args.serial]
     with tempfile.TemporaryDirectory(prefix='zxic-rpm-') as directory:
@@ -44,6 +47,8 @@ def main():
     try:
         while not stopping:
             now = time.monotonic()
+            if owner is not None and os.getppid() != owner:
+                break
             if process.poll() is not None:
                 raise RuntimeError('设备端接管进程已退出')
             if not ready and now >= deadline:
@@ -59,6 +64,8 @@ def main():
                 pending += data
                 if b'ZXIC_TAKEOVER_READY' in pending and not ready:
                     ready = True
+                    if event_fd is not None:
+                        os.write(event_fd, b'ready\n')
                     print('厂商后台已临时停用；接管进程结束后设备会自动重启恢复。', flush=True)
                 pending = pending[-128:]
     finally:
@@ -71,6 +78,11 @@ def main():
             except (BrokenPipeError, subprocess.TimeoutExpired):
                 process.terminate()
                 process.wait(timeout=5)
+        if event_fd is not None:
+            try:
+                os.write(event_fd, b'lost\n')
+            except BrokenPipeError:
+                pass
         print('接管控制已结束；请检查设备恢复状态。', flush=True)
 
 
