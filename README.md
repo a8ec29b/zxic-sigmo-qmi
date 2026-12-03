@@ -21,3 +21,5 @@
 需要多次重启时，可在本机终端运行 `pkexec "$PWD/scripts/bridge-supervisor.py" 3-4` 并保持终端打开。管理器以 root 启动本工作区的实验桥，控制接口只允许启动它的用户请求状态和重启：`scripts/bridge-control.py status`、`scripts/bridge-control.py restart`。桥日志位于 `/run/user/<用户ID>/zxic-sigmo-qmi-bridge.log`；在管理器终端按 Ctrl+C 会停止桥并退出。
 
 设备需要其他 APDU 命令格式时，可在启动管理器或实验桥时添加 `--sim-command zsim-quoted`、`--sim-command csim` 或 `--sim-command csim-quoted`；不指定时使用 `zsim`。管理器重启桥时保留这一选择。CSIM 模式尚未实机验证，不会自动切换或重发失败的 APDU。 可选的实验性 `--sim-command auto` 会在启动时按顺序尝试各格式，发送 SELECT MF 到 SIM 基本通道；这会改变当前文件选择，可能影响其他 SIM 应用。仅在设备明确拒绝 AT 命令时尝试下一格式，结果不明时停止桥接自动重试，需检查后手动重启。探测成功只表明该次选择成功，不能证明逻辑通道、鉴权、eSIM 或 STK 可用。
+
+当前测试固件可用 `pkexec python3 "$PWD/scripts/rpm-takeover.py" ADB序列号` 临时停止厂商后台并接管两个 USB AT 口。程序运行期间需要保持主机和 ADB 连接；正常停止、心跳丢失或转发器退出会触发设备重启，恢复厂商后台，也会中断当前网络。该实验不修改开机配置，当前固件之外的 RPM/TTY 映射未经验证，且没有消除设备启动后、接管前的厂商短信抢收窗口。直接 PDP 转发需另行配置，见 `docs/integration.md`。
