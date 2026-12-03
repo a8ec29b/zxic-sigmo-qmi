@@ -75,7 +75,7 @@ class DirectPDPTest(unittest.TestCase):
             return original(command, timeout).replace('cmhk', 'ims')
         with patch.object(self.at, 'at', side_effect=ims_at), \
              patch.object(self.activator, 'device', side_effect=self.device):
-            contexts = self.activator.acquire_ims(3, 4)
+            contexts = self.activator.acquire_ims(3, None)
             self.activator.release(3, 'wan3', contexts[0][1].local)
         self.assertFalse(self.at.active or self.address or self.up)
         self.assertFalse(any(command.startswith('AT+CGDCONT=') for command in self.at.commands))

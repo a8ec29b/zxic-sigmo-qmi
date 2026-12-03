@@ -37,7 +37,7 @@ class DirectPDPActivator(IMSActivator):
         raise RuntimeError('direct IMS activation is not implemented')
 
     def acquire_ims(self, cid, family):
-        if family != 4:
+        if family not in (None, 4):
             raise RuntimeError('direct IMS activation supports IPv4 only')
         return self._acquire_ipv4('ims', cid, allow_create=False)
 
