@@ -1,5 +1,6 @@
 import importlib.util
 import os
+import sys
 from io import StringIO
 from pathlib import Path
 import tempfile
@@ -10,9 +11,30 @@ from unittest.mock import Mock, patch
 spec = importlib.util.spec_from_file_location('bridge_supervisor', Path(__file__).parents[1] / 'scripts/bridge-supervisor.py')
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
+takeover_spec = importlib.util.spec_from_file_location('rpm_takeover', Path(__file__).parents[1] / 'scripts/rpm-takeover.py')
+takeover_module = importlib.util.module_from_spec(takeover_spec)
+takeover_spec.loader.exec_module(takeover_module)
 
 
 class SupervisorTest(unittest.TestCase):
+    def test_takeover_does_not_stop_vendor_after_owner_exits_during_deployment(self):
+        with patch.object(sys, 'argv', ['rpm-takeover.py', 'serial']), \
+             patch.dict(os.environ, {'ZXIC_TAKEOVER_OWNER_PID': '123'}), \
+             patch.object(takeover_module.subprocess, 'run'), \
+             patch.object(takeover_module.subprocess, 'Popen') as popen, \
+             patch.object(takeover_module.os, 'getppid', return_value=1):
+            with self.assertRaisesRegex(SystemExit, '取消设备接管'):
+                takeover_module.main()
+        popen.assert_not_called()
+
+    def test_takeover_rejects_non_object_configuration(self):
+        takeover = module.TakeoverSupervisor('3-4', None)
+        self.addCleanup(os.close, takeover.event_read)
+        self.addCleanup(os.close, takeover.event_write)
+        with patch.object(Path, 'read_text', return_value='[]'):
+            with self.assertRaisesRegex(RuntimeError, 'direct_pdp'):
+                takeover.start()
+
     def test_takeover_events_and_dead_process(self):
         takeover = module.TakeoverSupervisor('3-4', None)
         self.addCleanup(os.close, takeover.event_read)

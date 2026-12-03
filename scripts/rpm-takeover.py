@@ -28,6 +28,8 @@ def main():
         subprocess.run(adb + ['push', str(root / 'device/rpm_takeover_lease.sh'),
                               '/tmp/zxic-rpm-takeover-lease.sh'], check=True)
         subprocess.run(adb + ['shell', 'chmod', '755', '/tmp/zxic-rpm-usb-multi'], check=True)
+    if owner is not None and os.getppid() != owner:
+        raise SystemExit('桥接管理器已退出，取消设备接管')
     stopping = False
 
     def stop(_signum, _frame):

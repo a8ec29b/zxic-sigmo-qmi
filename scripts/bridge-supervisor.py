@@ -182,7 +182,7 @@ class TakeoverSupervisor:
         self.events()
         root = Path(__file__).resolve().parent.parent
         config = json.loads((root / '.experimental-ims-relay.json').read_text())
-        if not isinstance(config.get('direct_pdp'), dict):
+        if not isinstance(config, dict) or not isinstance(config.get('direct_pdp'), dict):
             raise RuntimeError('接管需要先配置 direct_pdp 数据路径')
         serial = (Path('/sys/bus/usb/devices') / self.device / 'serial').read_text().strip()
         if not serial:
