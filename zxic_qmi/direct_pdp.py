@@ -121,14 +121,21 @@ class DirectPDPActivator(IMSActivator):
                 self.pending.remove(target)
             raise
         deadline = time.monotonic() + 15
-        while True:
-            contexts = [(item, context) for item, context in active_runtime_contexts(self.at, apn)
-                        if item.cid == target and isinstance(context.local, ipaddress.IPv4Address)]
-            if len(contexts) == 1:
-                break
-            if time.monotonic() >= deadline:
-                raise RuntimeError('direct PDP activation result is not confirmed')
-            time.sleep(1)
+        try:
+            while True:
+                contexts = [(item, context) for item, context in active_runtime_contexts(self.at, apn)
+                            if item.cid == target and isinstance(context.local, ipaddress.IPv4Address)]
+                if len(contexts) == 1:
+                    break
+                if time.monotonic() >= deadline:
+                    raise RuntimeError('direct PDP activation result is not confirmed')
+                time.sleep(1)
+        except (OSError, RuntimeError, ValueError) as error:
+            try:
+                self.release_unaddressed(target, definitions[0], interface)
+            except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as cleanup_error:
+                logging.warning('cannot release unaddressed direct PDP after %s: %s', error, cleanup_error)
+            raise
         address = contexts[0][1].local
         self.created[target] = self.identity(contexts)
         self.configured[target] = (interface, address)
@@ -140,6 +147,31 @@ class DirectPDPActivator(IMSActivator):
             raise
         self.pending.remove(target)
         return contexts
+
+    def release_unaddressed(self, cid, definition, interface):
+        definitions = [item for item in context_definitions(self.at.at('AT+CGDCONT?')) if item.cid == cid]
+        if definitions != [definition]:
+            raise RuntimeError('direct PDP definition changed during activation')
+        active = context_activity(self.at.at('AT+CGACT?')).get(cid)
+        if active is None:
+            raise RuntimeError('direct PDP activity is unknown')
+        if not active:
+            self.pending.remove(cid)
+            return
+        link = self.device('ip', '-o', 'link', 'show', interface)
+        match = re.search(r'<([^>]*)>', link)
+        addresses = self.device('ip', '-o', 'addr', 'show', 'dev', interface)
+        if not match or 'UP' in match.group(1).split(',') or re.search(r'\binet6?\s', addresses):
+            raise RuntimeError('direct PDP interface is no longer idle')
+        for version in ('-4', '-6'):
+            routes = self.device('ip', version, 'route', 'show', 'table', 'all')
+            if re.search(r'\bdev\s+' + re.escape(interface) + r'(?:\s|$)', routes):
+                raise RuntimeError('direct PDP interface acquired routes')
+        self.at.at(f'AT+CGACT=0,{cid}', timeout=25)
+        if context_activity(self.at.at('AT+CGACT?')).get(cid) is not False:
+            raise RuntimeError('direct PDP deactivation was not confirmed')
+        self.pending.remove(cid)
+        print(f'Unaddressed direct PDP {cid} released.', flush=True)
 
     def release_reservation_safely(self, cid, contexts):
         if cid not in self.configured:

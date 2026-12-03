@@ -139,6 +139,38 @@ class DirectPDPTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'already recorded'):
                 self.activator.acquire_data('cmhk', family=4)
 
+    def test_addressless_activation_is_released_on_timeout(self):
+        with patch.object(self.activator, 'device', side_effect=self.device), \
+             patch('zxic_qmi.direct_pdp.active_runtime_contexts', return_value=[]), \
+             patch('zxic_qmi.direct_pdp.time.monotonic', side_effect=[0, 16]):
+            with self.assertRaisesRegex(RuntimeError, 'not confirmed'):
+                self.activator.acquire_data('cmhk', family=4)
+        self.assertFalse(self.at.active)
+        self.assertEqual(self.activator.pending, set())
+        self.assertIn('AT+CGACT=0,3', self.at.commands)
+
+    def test_addressless_activation_with_new_route_is_not_released(self):
+        def acquire_route(*_args):
+            self.shared = True
+            return []
+        with patch.object(self.activator, 'device', side_effect=self.device), \
+             patch('zxic_qmi.direct_pdp.active_runtime_contexts', side_effect=acquire_route), \
+             patch('zxic_qmi.direct_pdp.time.monotonic', side_effect=[0, 16]), \
+             self.assertLogs(level='WARNING'):
+            with self.assertRaisesRegex(RuntimeError, 'not confirmed'):
+                self.activator.acquire_data('cmhk', family=4)
+        self.assertTrue(self.at.active)
+        self.assertEqual(self.activator.pending, {3})
+        self.assertNotIn('AT+CGACT=0,3', self.at.commands)
+
+    def test_runtime_query_error_releases_confirmed_unaddressed_pdp(self):
+        with patch.object(self.activator, 'device', side_effect=self.device), \
+             patch('zxic_qmi.direct_pdp.active_runtime_contexts', side_effect=ATCommandError('not ready')):
+            with self.assertRaises(ATCommandError):
+                self.activator.acquire_data('cmhk', family=4)
+        self.assertFalse(self.at.active)
+        self.assertEqual(self.activator.pending, set())
+
     def test_rejected_activation_can_be_retried_only_after_confirmed_inactive(self):
         def reject(command, timeout=None):
             if command == 'AT+CGACT=1,3':
