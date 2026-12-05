@@ -112,8 +112,9 @@ class USBLinkTest(unittest.TestCase):
                 self.assertIn(['ip', 'addr', 'add', '192.168.0.1/24', 'dev', 'br0'], self.commands)
                 self.assertIn(['ip', 'link', 'set', 'usblan0', 'master', 'br0'], self.commands)
                 self.assertIn(['ip', 'link', 'set', 'usblan0', 'up'], self.commands)
-            self.assertIn(['ip', 'addr', 'del', '192.168.0.1/24', 'dev', 'br0'], self.commands)
-            self.assertIn(['ip', 'link', 'set', 'usblan0', 'nomaster'], self.commands)
+            self.assertNotIn(['ip', 'addr', 'del', '192.168.0.1/24', 'dev', 'br0'], self.commands)
+            self.assertNotIn(['ip', 'link', 'set', 'usblan0', 'nomaster'], self.commands)
+            self.assertNotIn(['ip', 'link', 'set', 'usblan0', 'down'], self.commands)
 
     def test_other_bridge_is_not_modified(self):
         self.port = '14: usblan0: <UP> master other0 state UP'

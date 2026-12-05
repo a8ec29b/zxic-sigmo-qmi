@@ -27,6 +27,7 @@ class USBLink:
         self.added_port = False
         self.port_was_down = False
         self.bridge_was_down = False
+        self.initialized = False
         self.adb = ['adb', '-s', serial, 'shell']
 
     def run(self, command):
@@ -82,16 +83,20 @@ class USBLink:
                 self.previous_profile = current
         if str(self.peer) not in addresses:
             self.device_run('ip', 'addr', 'add', str(self.peer), 'dev', self.bridge)
-            self.added_address = True
+            if not self.initialized:
+                self.added_address = True
         if not master:
             self.device_run('ip', 'link', 'set', self.port, 'master', self.bridge)
-            self.added_port = True
+            if not self.initialized:
+                self.added_port = True
         if 'UP' not in link.partition('<')[2].partition('>')[0].split(','):
             self.device_run('ip', 'link', 'set', self.port, 'up')
-            self.port_was_down = True
+            if not self.initialized:
+                self.port_was_down = True
         if 'UP' not in bridge_link.partition('<')[2].partition('>')[0].split(','):
             self.device_run('ip', 'link', 'set', self.bridge, 'up')
-            self.bridge_was_down = True
+            if not self.initialized:
+                self.bridge_was_down = True
         if not existing:
             if not self.profile:
                 self.profile = str(uuid.uuid4())
@@ -100,6 +105,7 @@ class USBLink:
                           'ipv4.method', 'manual', 'ipv4.addresses', str(self.host), 'ipv4.never-default', 'yes',
                           'ipv6.method', 'disabled', 'connection.uuid', self.profile])
             self.run(['nmcli', 'connection', 'up', 'uuid', self.profile, 'ifname', self.interface])
+        self.initialized = True
 
     def close(self):
         if self.profile:
