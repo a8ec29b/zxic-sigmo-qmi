@@ -573,14 +573,14 @@ class WDS:
             name = tlvs[0x10].decode('utf-8') if 0x10 in tlvs else None
             authentication = None
             if {0x1b, 0x1c, 0x1d} & set(tlvs):
-                if 0x1d not in tlvs or tlvs[0x1d][0] not in (0, 1, 2, 3):
+                mode = tlvs[0x1d][0] if 0x1d in tlvs else None
+                if mode is not None and mode not in (0, 1, 2, 3):
                     raise Unsupported()
-                mode = tlvs[0x1d][0]
-                if mode and not {0x1b, 0x1c} <= set(tlvs):
+                if mode != 0 and 0x1c not in tlvs:
                     raise Unsupported()
-                username = tlvs.get(0x1b, b'').decode('ascii')
-                password = tlvs.get(0x1c, b'').decode('ascii')
-                if not mode and (username or password):
+                username = tlvs[0x1b].decode('ascii') if 0x1b in tlvs else None
+                password = tlvs[0x1c].decode('ascii') if 0x1c in tlvs else None
+                if mode == 0 and (username or password):
                     raise Unsupported()
                 authentication = (mode, username, password)
             if authentication is not None:

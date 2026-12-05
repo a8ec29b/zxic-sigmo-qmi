@@ -700,6 +700,9 @@ class DirectPDPTest(unittest.TestCase):
                     if self.fail:
                         raise RuntimeError(command)
                     return 'OK'
+                if command == 'AT+ZGPCOAUTH=3,"user","new-secret",1':
+                    self.auth = True
+                    return 'OK'
                 if command == 'AT+ZGPCOAUTH=3':
                     self.auth = False
                     return 'OK'
@@ -715,7 +718,12 @@ class DirectPDPTest(unittest.TestCase):
                         activator.update_profile(3, authentication=(1, 'user', 'secret'))
                     self.assertNotIn('secret', str(error.exception))
                 else:
+                    with self.assertRaisesRegex(RuntimeError, 'unavailable'):
+                        activator.update_profile(3, authentication=(None, None, 'new-secret'))
+                    self.assertEqual(activator.pending_profiles(), set())
                     activator.update_profile(3, authentication=(1, 'user', 'secret'))
+                    self.assertTrue(at.auth)
+                    activator.update_profile(3, authentication=(None, None, 'new-secret'))
                     self.assertTrue(at.auth)
                     activator.update_profile(3, authentication=(0, '', ''))
                     self.assertFalse(at.auth)

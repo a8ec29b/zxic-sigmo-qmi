@@ -93,7 +93,10 @@ class WDSTest(unittest.TestCase):
             with self.subTest(fields=fields), self.assertRaises(Unsupported):
                 wds.request(1, 0x28, {1: b'\0\x03'} | fields)
         wds.request(1, 0x28, {1: b'\0\x03', 0x1d: b'\0'})
-        control.update_profile.assert_called_with(3, None, None, None, authentication=(0, '', ''))
+        control.update_profile.assert_called_with(3, None, None, None, authentication=(0, None, None))
+        wds.request(1, 0x28, {1: b'\0\x03', 0x1c: b'new-secret'})
+        control.update_profile.assert_called_with(3, None, None, None,
+                                                  authentication=(None, None, 'new-secret'))
 
     def test_profile_snapshot_matches_visible_dual_stack_profiles(self):
         first = VendorAPN(0, 4, 'example', 'internet', 'none', '', 'IPv4v6')

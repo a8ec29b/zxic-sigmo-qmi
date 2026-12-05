@@ -240,10 +240,21 @@ class DirectPDPActivator(IMSActivator):
         if name is not None and len(name.encode('utf-8')) > 255:
             raise ValueError('profile name is too long')
         if authentication is not None:
-            self._validate_authentication(authentication, allow_none=True)
             if self.profile_db is None:
                 raise RuntimeError('PDP authentication requires persistent operation tracking')
-            self._authentication()
+            mode, username, password = authentication
+            existing_auth = self._authentication().get(cid)
+            if mode is None or (mode != 0 and username is None):
+                if existing_auth is None:
+                    raise RuntimeError('existing PDP authentication is unavailable')
+                old_mode, old_username = existing_auth
+                mode = old_mode if mode is None else mode
+                username = old_username if username is None else username
+            if mode == 0:
+                username = '' if username is None else username
+                password = '' if password is None else password
+            authentication = (mode, username, password)
+            self._validate_authentication(authentication, allow_none=True)
         if name is not None:
             with self._profile_store():
                 pass
