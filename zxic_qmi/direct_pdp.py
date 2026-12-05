@@ -45,12 +45,33 @@ class DirectPDPActivator(IMSActivator):
             try:
                 db.execute('CREATE TABLE IF NOT EXISTS names (imei TEXT, cid INTEGER, apn TEXT, '
                            'pdp_type TEXT, name TEXT, PRIMARY KEY (imei, cid))')
+                db.execute('CREATE TABLE IF NOT EXISTS pending_profiles (imei TEXT, cid INTEGER, operation TEXT, '
+                           'PRIMARY KEY (imei, cid))')
                 with db:
                     yield db, match.group(1)
             finally:
                 db.close()
         except sqlite3.Error as error:
             raise RuntimeError('direct profile metadata storage failed') from error
+
+    def pending_profiles(self):
+        if self.profile_db is None:
+            return set(self.pending)
+        with self._profile_store() as (db, imei):
+            rows = db.execute('SELECT cid FROM pending_profiles WHERE imei=?', (imei,)).fetchall()
+        return self.pending | {row[0] for row in rows}
+
+    def _begin_profile_change(self, cid, operation):
+        if self.profile_db is not None:
+            with self._profile_store() as (db, imei):
+                db.execute('INSERT INTO pending_profiles VALUES (?,?,?)', (imei, cid, operation))
+        self.pending.add(cid)
+
+    def _finish_profile_change(self, cid):
+        if self.profile_db is not None:
+            with self._profile_store() as (db, imei):
+                db.execute('DELETE FROM pending_profiles WHERE imei=? AND cid=?', (imei, cid))
+        self.pending.remove(cid)
 
     def profile_names(self, definitions):
         if self.profile_db is None or not definitions:
@@ -92,12 +113,12 @@ class DirectPDPActivator(IMSActivator):
         activities = context_activity(self.at.at('AT+CGACT?'))
         if not activities:
             raise RuntimeError('PDP activity is unknown')
-        available = set(self.interfaces) - {item.cid for item in definitions} - self.pending - self.created.keys()
+        available = set(self.interfaces) - {item.cid for item in definitions} - self.pending_profiles() - self.created.keys()
         available = {cid for cid in available if activities.get(cid) is not True}
         if not available:
             raise RuntimeError('no mapped PDP profile is available')
         cid = min(available)
-        self.pending.add(cid)
+        self._begin_profile_change(cid, 'create')
         self.at.at(f'AT+CGDCONT={cid},"{pdp_type}","{apn}",,0,0,0,0,0,0')
         matches = [item for item in context_definitions(self.at.at('AT+CGDCONT?')) if item.cid == cid]
         if len(matches) != 1 or (matches[0].pdp_type, matches[0].apn) != (pdp_type, apn):
@@ -109,11 +130,11 @@ class DirectPDPActivator(IMSActivator):
                                (imei, cid, apn, pdp_type, name))
                 else:
                     db.execute('DELETE FROM names WHERE imei=? AND cid=?', (imei, cid))
-        self.pending.remove(cid)
+        self._finish_profile_change(cid)
         return cid
 
     def delete_profile(self, cid):
-        if not self.create_profiles or cid not in self.interfaces or cid in self.pending or cid in self.created:
+        if not self.create_profiles or cid not in self.interfaces or cid in self.pending_profiles() or cid in self.created:
             raise RuntimeError('PDP profile is not available for deletion')
         definitions = context_definitions(self.at.at('AT+CGDCONT?'))
         selected = [item for item in definitions if item.cid == cid]
@@ -121,7 +142,7 @@ class DirectPDPActivator(IMSActivator):
             raise RuntimeError('PDP profile is not available for deletion')
         if context_activity(self.at.at('AT+CGACT?')).get(cid) is not False:
             raise RuntimeError('PDP profile is not confirmed inactive')
-        self.pending.add(cid)
+        self._begin_profile_change(cid, 'delete')
         self.at.at(f'AT+CGDCONT={cid}')
         after = context_definitions(self.at.at('AT+CGDCONT?'))
         if sorted(after, key=lambda item: item.cid) != sorted(
@@ -130,10 +151,10 @@ class DirectPDPActivator(IMSActivator):
         if self.profile_db is not None:
             with self._profile_store() as (db, imei):
                 db.execute('DELETE FROM names WHERE imei=? AND cid=?', (imei, cid))
-        self.pending.remove(cid)
+        self._finish_profile_change(cid)
 
     def update_profile(self, cid, apn=None, pdp_type=None, name=None):
-        if cid not in self.interfaces or cid in self.pending or cid in self.created:
+        if cid not in self.interfaces or cid in self.pending_profiles() or cid in self.created:
             raise RuntimeError('PDP profile is not available for modification')
         if context_activity(self.at.at('AT+CGACT?')).get(cid) is not False:
             raise RuntimeError('PDP profile is not confirmed inactive')
@@ -167,6 +188,7 @@ class DirectPDPActivator(IMSActivator):
                            (imei, cid, apn, pdp_type, name))
             return
         parameters = ','.join(value.strip() for value in row[4:])
+        self._begin_profile_change(cid, 'modify')
         self.at.at(f'AT+CGDCONT={cid},"{pdp_type}","{apn}",,{parameters}')
         response = self.at.at('AT+CGDCONT?')
         rows = [next(csv.reader([line.split(':', 1)[1].strip()], skipinitialspace=True, strict=True))
@@ -180,6 +202,7 @@ class DirectPDPActivator(IMSActivator):
             with self._profile_store() as (db, imei):
                 db.execute('INSERT OR REPLACE INTO names VALUES (?,?,?,?,?)',
                            (imei, cid, apn, pdp_type, original_name if name is None else name))
+        self._finish_profile_change(cid)
 
     def acquire_data(self, apn, cid=None, family=None):
         if family != 4 or not apn or apn.casefold() == 'ims':
@@ -195,7 +218,7 @@ class DirectPDPActivator(IMSActivator):
         if not definitions and allow_create and cid is None:
             if not re.fullmatch(r'[A-Za-z0-9.-]{1,100}', apn):
                 raise ValueError('invalid data APN')
-            unused = set(self.interfaces) - {item.cid for item in existing} - self.pending - self.created.keys()
+            unused = set(self.interfaces) - {item.cid for item in existing} - self.pending_profiles() - self.created.keys()
             if unused:
                 target = min(unused)
                 create = True
@@ -204,7 +227,7 @@ class DirectPDPActivator(IMSActivator):
         if not create:
             target = definitions[0].cid
         interface = self.interfaces[target]
-        if target in self.pending or target in self.created:
+        if target in self.pending_profiles() or target in self.created:
             raise RuntimeError('PDP activation outcome or ownership already recorded')
         activities = context_activity(self.at.at('AT+CGACT?'))
         if not activities:
@@ -223,11 +246,14 @@ class DirectPDPActivator(IMSActivator):
                 raise RuntimeError('mapped interface already has routes')
         self.pending.add(target)
         if create:
+            self._begin_profile_change(target, 'create')
             self.at.at(f'AT+CGDCONT={target},"IPV4V6","{apn}",,0,0,0,0,0,0')
             definitions = [item for item in context_definitions(self.at.at('AT+CGDCONT?'))
                            if item.cid == target]
             if len(definitions) != 1 or (definitions[0].apn, definitions[0].pdp_type) != (apn, 'IPV4V6'):
                 raise RuntimeError('direct PDP definition was not confirmed')
+            self._finish_profile_change(target)
+            self.pending.add(target)
         try:
             self.at.at(f'AT+CGACT=1,{target}', timeout=25)
         except ATCommandError:

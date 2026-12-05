@@ -312,6 +312,37 @@ class DirectPDPTest(unittest.TestCase):
                 activator.acquire_data('cmhk', family=4)
         self.assertEqual(sum(command.startswith('AT+CGDCONT=3,') for command in at.commands), 1)
 
+    def test_profile_write_uncertainty_survives_new_activator(self):
+        class UnknownProfileAT(AT):
+            def at(self, command, timeout=None):
+                if command == 'AT+CGSN':
+                    return '+CGSN: 123456789012345\r\nOK'
+                if command == 'AT+CGDCONT?':
+                    return '+CGDCONT: 1,"IPV4V6","web"\r\nOK'
+                if command.startswith('AT+CGDCONT=3,'):
+                    self.commands.append(command)
+                    raise TimeoutError('result unknown')
+                return super().at(command, timeout)
+
+        at = UnknownProfileAT()
+        with tempfile.TemporaryDirectory() as directory:
+            path = directory + '/profiles.sqlite3'
+            first = DirectPDPActivator(at, 'serial', {'3': 'wan3'}, create_profiles=True, profile_db=path)
+            with self.assertRaises(TimeoutError):
+                first.create_profile('cmhk', 'IPV4V6', 'test')
+            restarted = DirectPDPActivator(at, 'serial', {'3': 'wan3'}, create_profiles=True, profile_db=path)
+            self.assertEqual(restarted.pending_profiles(), {3})
+            with self.assertRaisesRegex(RuntimeError, 'no mapped PDP'):
+                restarted.create_profile('cmhk', 'IPV4V6', 'test')
+            with self.assertRaisesRegex(RuntimeError, 'not available'):
+                restarted.delete_profile(3)
+            at_result = at.at
+            at.at = lambda command, timeout=None: ('+CGDCONT: 3,"IPV4V6","cmhk"\r\nOK'
+                                                    if command == 'AT+CGDCONT?' else at_result(command, timeout))
+            with self.assertRaisesRegex(RuntimeError, 'ownership already recorded'):
+                restarted.acquire_data('cmhk', family=4)
+            self.assertEqual(sum(command.startswith('AT+CGDCONT=3,') for command in at.commands), 1)
+
     def test_create_and_delete_inactive_mapped_profile(self):
         class ProfileAT:
             def __init__(self):
