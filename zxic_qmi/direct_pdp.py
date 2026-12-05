@@ -141,7 +141,7 @@ class DirectPDPActivator(IMSActivator):
             raise RuntimeError('unsupported direct IMS address family')
         return self._acquire('ims', cid, family, allow_create=False)
 
-    def create_profile(self, apn, pdp_type, name=''):
+    def create_profile(self, apn, pdp_type, name='', authentication=None):
         if not self.create_profiles:
             raise RuntimeError('direct profile creation is disabled')
         if not re.fullmatch(r'[A-Za-z0-9.-]{1,100}', apn) or apn.casefold() == 'ims':
@@ -150,6 +150,10 @@ class DirectPDPActivator(IMSActivator):
             raise ValueError('unsupported PDP type')
         if len(name.encode('utf-8')) > 255:
             raise ValueError('profile name is too long')
+        if authentication is not None:
+            self._validate_authentication(authentication)
+            if self.profile_db is None:
+                raise RuntimeError('PDP authentication requires persistent operation tracking')
         if name or self.profile_db is not None:
             with self._profile_store():
                 pass
@@ -161,12 +165,24 @@ class DirectPDPActivator(IMSActivator):
         available = {cid for cid in available if activities.get(cid) is not True}
         if not available:
             raise RuntimeError('no mapped PDP profile is available')
+        if authentication is not None:
+            available -= self._authentication().keys()
+            if not available:
+                raise RuntimeError('no mapped PDP profile without existing authentication is available')
         cid = min(available)
         self._begin_profile_change(cid, 'create')
         self.at.at(f'AT+CGDCONT={cid},"{pdp_type}","{apn}",,0,0,0,0,0,0')
         matches = [item for item in context_definitions(self.at.at('AT+CGDCONT?')) if item.cid == cid]
         if len(matches) != 1 or (matches[0].pdp_type, matches[0].apn) != (pdp_type, apn):
             raise RuntimeError('direct PDP definition was not confirmed')
+        if authentication is not None:
+            mode, username, password = authentication
+            try:
+                self.at.at(f'AT+ZGPCOAUTH={cid},"{username}","{password}",{mode}')
+            except Exception:
+                raise RuntimeError('PDP authentication setting failed or is unconfirmed') from None
+            if self._authentication().get(cid) != (mode, username):
+                raise RuntimeError('PDP authentication setting was not confirmed')
         if self.profile_db is not None:
             with self._profile_store() as (db, imei):
                 if name:
@@ -262,6 +278,20 @@ class DirectPDPActivator(IMSActivator):
                 values[cid] = (mode, username)
         return values
 
+    def profile_authentication(self, cid):
+        try:
+            return self._authentication().get(cid)
+        except ATCommandError:
+            return None
+
+    @staticmethod
+    def _validate_authentication(authentication):
+        mode, username, password = authentication
+        if (mode not in (1, 2, 3) or any(len(value) > 64 or
+                any(ord(ch) < 32 or ord(ch) > 126 or ch in '\\"' for ch in value)
+                for value in (username, password))):
+            raise ValueError('unsupported PDP authentication')
+
     def _clear_authentication(self, cid):
         if cid not in self.auth_owned:
             return
@@ -290,11 +320,7 @@ class DirectPDPActivator(IMSActivator):
 
     def _acquire(self, apn, cid, family, allow_create, authentication=None):
         if authentication is not None:
-            mode, username, password = authentication
-            if (mode not in (1, 2, 3) or any(len(value) > 64 or
-                    any(ord(ch) < 32 or ord(ch) > 126 or ch in '\\"' for ch in value)
-                    for value in (username, password))):
-                raise ValueError('unsupported PDP authentication')
+            self._validate_authentication(authentication)
             if self.profile_db is None:
                 raise RuntimeError('PDP authentication requires persistent operation tracking')
         existing = context_definitions(self.at.at('AT+CGDCONT?'))

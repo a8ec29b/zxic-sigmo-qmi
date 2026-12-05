@@ -680,6 +680,48 @@ class DirectPDPTest(unittest.TestCase):
                 restarted.acquire_data('cmhk', family=4)
             self.assertEqual(sum(command.startswith('AT+CGDCONT=3,') for command in at.commands), 1)
 
+    def test_create_authenticated_profile_and_track_failed_write(self):
+        class ProfileAT:
+            def __init__(self, fail=False):
+                self.defined = False
+                self.auth = False
+                self.fail = fail
+
+            def at(self, command):
+                if command == 'AT+CGSN':
+                    return '+CGSN: 123456789012345\r\nOK'
+                if command == 'AT+CGACT?':
+                    return '+CGACT: 1,1\r\nOK'
+                if command == 'AT+CGDCONT?':
+                    return '+CGDCONT: 3,"IPV4V6","cmhk"\r\nOK' if self.defined else 'OK'
+                if command == 'AT+ZGPCOAUTH?':
+                    return '+ZGPCOAUTH: 3,"user",2\r\nOK' if self.auth else 'OK'
+                if command.startswith('AT+CGDCONT=3,'):
+                    self.defined = True
+                    return 'OK'
+                if command == 'AT+ZGPCOAUTH=3,"user","secret",2':
+                    self.auth = True
+                    if self.fail:
+                        raise RuntimeError(command)
+                    return 'OK'
+                raise AssertionError(command)
+
+        for fail in (False, True):
+            with self.subTest(fail=fail), tempfile.TemporaryDirectory() as directory:
+                path = directory + '/profiles.sqlite3'
+                at = ProfileAT(fail)
+                activator = DirectPDPActivator(at, 'serial', {'3': 'wan3'}, create_profiles=True, profile_db=path)
+                if fail:
+                    with self.assertRaises(RuntimeError) as error:
+                        activator.create_profile('cmhk', 'IPV4V6', authentication=(2, 'user', 'secret'))
+                    self.assertNotIn('secret', str(error.exception))
+                else:
+                    self.assertEqual(activator.create_profile('cmhk', 'IPV4V6', authentication=(2, 'user', 'secret')), 3)
+                restarted = DirectPDPActivator(at, 'serial', {'3': 'wan3'}, create_profiles=True, profile_db=path)
+                self.assertEqual(restarted.pending_profiles(), {3} if fail else set())
+                with open(path, 'rb') as file:
+                    self.assertNotIn(b'secret', file.read())
+
     def test_create_and_delete_inactive_mapped_profile(self):
         class ProfileAT:
             def __init__(self):

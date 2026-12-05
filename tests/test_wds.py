@@ -39,22 +39,36 @@ class WDSTest(unittest.TestCase):
         control.create_profile.assert_called_once_with('cmhk', 'IPV4V6', '')
         self.assertEqual(wds.request(1, 0x29, {1: b'\0\x03'}), [])
         control.delete_profile.assert_called_once_with(3)
-        for tag, value in ((0x1d, b'\x01'), (0x1b, b'user'),
+        for tag, value in ((0x1d, b'\x04'), (0x1b, b'user'),
                            (0x2f, b'\x01'), (0xdd, b'\x01' + bytes(7))):
             with self.subTest(tag=tag), self.assertRaises(Unsupported):
                 wds.request(1, 0x27, fields | {tag: value})
+
+    def test_direct_profile_create_translates_authentication(self):
+        control = Mock()
+        control.create_profile.return_value = 3
+        wds = WDS(AT(), direct_profiles=control)
+        fields = {1: b'\0', 0x11: b'\x03', 0x14: b'cmhk', 0x1d: b'\x02',
+                  0x1b: b'user', 0x1c: b'secret'}
+        self.assertEqual(wds.request(1, 0x27, fields), [(1, b'\0\x03')])
+        control.create_profile.assert_called_once_with('cmhk', 'IPV4V6', '',
+                                                       authentication=(2, 'user', 'secret'))
 
     def test_direct_profile_name_round_trip(self):
         control = Mock()
         control.create_profile.return_value = 3
         control.profile_name.return_value = 'wwan-go-3'
         control.profile_names.return_value = {1: 'wwan-go-3'}
+        control.profile_authentication.return_value = (2, 'user')
         wds = WDS(AT(), direct_profiles=control)
         fields = {1: b'\0', 0x10: b'wwan-go-3', 0x11: b'\x03', 0x14: b'cmhk',
                   0x2f: b'\0', 0xdd: bytes(8)}
         wds.request(1, 0x27, fields)
         control.create_profile.assert_called_once_with('cmhk', 'IPV4V6', 'wwan-go-3')
-        self.assertEqual(dict(wds.request(1, 0x2b, {1: b'\0\x01'}))[0x10], b'wwan-go-3')
+        settings = dict(wds.request(1, 0x2b, {1: b'\0\x01'}))
+        self.assertEqual(settings[0x10], b'wwan-go-3')
+        self.assertEqual((settings[0x1d], settings[0x1b]), (b'\x02', b'user'))
+        self.assertNotIn(0x1c, settings)
         listing = dict(wds.request(1, 0x2a, {}))[1]
         self.assertEqual(listing, b'\x02\x00\x01\x09wwan-go-3\x00\x02\x00')
 

@@ -516,16 +516,23 @@ class WDS:
             for tag, size in ((1, 1), (0x11, 1), (0x1d, 1), (0x2f, 1), (0xdd, 8)):
                 if tag in tlvs and len(tlvs[tag]) != size:
                     raise Malformed()
-            if (tlvs[1] != b'\0' or tlvs.get(0x1b, b'') or
-                    tlvs.get(0x1c, b'') or tlvs.get(0x1d, b'\0') != b'\0' or
+            if (tlvs[1] != b'\0' or tlvs.get(0x1d, b'\0')[0] not in (0, 1, 2, 3) or
                     tlvs.get(0x2f, b'\0') != b'\0' or tlvs.get(0xdd, bytes(8)) != bytes(8)):
+                raise Unsupported()
+            mode = tlvs.get(0x1d, b'\0')[0]
+            username = tlvs.get(0x1b, b'').decode('ascii')
+            password = tlvs.get(0x1c, b'').decode('ascii')
+            if not mode and (username or password):
                 raise Unsupported()
             types = {0: 'IP', 2: 'IPV6', 3: 'IPV4V6'}
             pdp_type = types.get(tlvs.get(0x11, b'\0')[0])
             if pdp_type is None or 0x14 not in tlvs:
                 raise Unsupported()
-            cid = self.direct_profiles.create_profile(tlvs[0x14].decode('ascii'), pdp_type,
-                                                      tlvs.get(0x10, b'').decode('utf-8'))
+            args = (tlvs[0x14].decode('ascii'), pdp_type, tlvs.get(0x10, b'').decode('utf-8'))
+            if mode:
+                cid = self.direct_profiles.create_profile(*args, authentication=(mode, username, password))
+            else:
+                cid = self.direct_profiles.create_profile(*args)
             return [(1, bytes((0, cid)))]
         if message == 0x27 and self.vendor_control is not None:
             if set(tlvs) - {1, 0x10, 0x11, 0x14, 0x1b, 0x1c, 0x1d, 0x2f, 0xdd}:
@@ -659,6 +666,10 @@ class WDS:
                     name = self.direct_profiles.profile_name(definition)
                     if name:
                         values.append((0x10, name.encode('utf-8')))
+                    authentication = self.direct_profiles.profile_authentication(definition.cid)
+                    if authentication is not None:
+                        mode, username = authentication
+                        values.extend(((0x1d, bytes((mode,))), (0x1b, username.encode('ascii'))))
                 pdp_type = {'IP': 0, 'IPV6': 2, 'IPV4V6': 3, 'NON-IP': 4}.get(definition.pdp_type)
             elif (item := vendor.get(profile[1])) is not None:
                 families = vendor_families(item, vendor)
