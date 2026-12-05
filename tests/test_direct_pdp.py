@@ -203,6 +203,38 @@ class DirectPDPTest(unittest.TestCase):
             self.activator.release(3, 'wan3', ipaddress.IPv4Address('10.1.2.3'))
         self.assertFalse(self.at.active or self.address or self.up)
 
+    def test_failed_second_ipv4_add_cleans_up_and_preserves_ipv6_session(self):
+        original = self.at.at
+        addresses = set()
+        def at(command, timeout=None):
+            result = original(command, timeout)
+            if command == 'AT+CGCONTRDP=3':
+                result = result.replace('\r\nOK', '\r\n+CGCONTRDP: 3,6,"cmhk","fe80::1234"\r\nOK')
+            return result
+        def device(*args):
+            if args == ('ip', '-o', 'addr', 'show', 'dev', 'wan3'):
+                return self.device(*args) + ''.join(f'\n7: wan3 inet6 {a}' for a in addresses)
+            if args[:4] == ('ip', '-6', 'addr', 'add'):
+                addresses.add(args[4]); return ''
+            if args[:4] == ('ip', '-6', 'addr', 'del'):
+                addresses.remove(args[4]); return ''
+            if args[:3] == ('ip', 'addr', 'add'):
+                self.address = True
+                raise RuntimeError('device command failed')
+            return self.device(*args)
+        with patch.object(self.at, 'at', side_effect=at), \
+             patch.object(self.activator, 'device', side_effect=device), \
+             patch('zxic_qmi.direct_pdp.discover_prefix', return_value=ipaddress.IPv6Network('2409:8934:4c8:104::/64')):
+            self.activator.acquire_data('cmhk', family=6)
+            from zxic_qmi.pdp import active_runtime_contexts
+            with self.assertRaisesRegex(RuntimeError, 'device command failed'):
+                self.activator.prepare_family(active_runtime_contexts(self.at, 'cmhk'), 4)
+            self.assertFalse(self.address)
+            self.assertNotIn(3, self.activator.ipv4_owned)
+            self.assertTrue(self.at.active and self.up and addresses)
+            self.activator.release(3, 'wan3', ipaddress.IPv6Address('2409:8934:4c8:104::1234'))
+        self.assertFalse(self.at.active or self.up or addresses)
+
     def test_active_context_remains_reserved_across_restart_until_release(self):
         original = self.at.at
         self.at.at = lambda command, timeout=None: ('+CGSN: 123456789012345\r\nOK' if command == 'AT+CGSN'

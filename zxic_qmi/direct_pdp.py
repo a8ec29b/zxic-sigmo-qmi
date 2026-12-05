@@ -335,7 +335,7 @@ class DirectPDPActivator(IMSActivator):
             self.ipv4_owned[cid] = owned
             try:
                 self.device('ip', 'addr', 'add', str(owned), 'dev', interface)
-            except (OSError, subprocess.SubprocessError):
+            except (OSError, RuntimeError, subprocess.SubprocessError):
                 current = self.device('ip', '-o', 'addr', 'show', 'dev', interface)
                 if str(owned) in re.findall(r'\binet\s+(\S+)', current):
                     self.device('ip', 'addr', 'del', str(owned), 'dev', interface)
