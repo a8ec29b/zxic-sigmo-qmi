@@ -47,9 +47,9 @@ def proactive_command(line):
 
 
 class CAT:
-    def __init__(self, uim):
+    def __init__(self, uim, notifications=None):
         self.uim = uim
-        self.notifications = queue.SimpleQueue()
+        self.notifications = notifications if notifications is not None else queue.SimpleQueue()
         self.uim.at.stk_event = self.notifications.put
         self.profile = b''
         self.mode = 0

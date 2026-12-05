@@ -1,5 +1,6 @@
 import unittest
 import struct
+import queue
 
 from zxic_qmi.stk import CAT, proactive_command
 
@@ -15,6 +16,16 @@ class FakeUIM:
 
 
 class ProactiveCommandTest(unittest.TestCase):
+    def test_events_captured_before_cat_initialization_are_retained(self):
+        uim = FakeUIM()
+        notifications = queue.SimpleQueue()
+        event = '+ZUPCI: 37,1,0,6553544B2E6D65,1,240,,,50726F66696C6573,,0'
+        notifications.put(event)
+        cat = CAT(uim, notifications)
+        cat.process_notifications()
+        cat.request(4, 1, {0x10: b'\x08\x00\x00\x00'})
+        self.assertIn(proactive_command(event), cat.process_notifications()[0])
+
     def test_observed_setup_menu(self):
         event = '+ZUPCI: 37,1,0,6553544B2E6D65,2,240,,,50726F66696C6573,,241,,,446F776E6C6F6164,,0'
         self.assertEqual(proactive_command(event), bytes.fromhex(
