@@ -98,6 +98,9 @@ class IMSRelay:
             contexts = self.activator.acquire_data(apn, cid, family)
             activated_data = True
         try:
+            prepare = getattr(self.activator, 'prepare_family', None)
+            if prepare is not None and not activated_data:
+                prepare(contexts, family)
             if len({definition.cid for definition, _ in contexts}) != 1:
                 raise RuntimeError('expected one active IMS PDP')
             if family not in (None, 4, 6):

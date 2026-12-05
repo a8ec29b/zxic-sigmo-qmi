@@ -31,6 +31,7 @@ class DirectPDPActivator(IMSActivator):
         self.pending = set()
         self.configured = {}
         self.ipv6_owned = {}
+        self.ipv4_owned = {}
         self.create_profiles = create_profiles
         self.profile_db = profile_db
 
@@ -312,6 +313,53 @@ class DirectPDPActivator(IMSActivator):
         self.pending.remove(target)
         return contexts
 
+    def prepare_family(self, contexts, family):
+        """Add the second address family to an already owned dual-stack PDP."""
+        if family not in (4, 6):
+            return
+        candidates = [(definition, context) for definition, context in contexts
+                      if context.local is not None and context.local.version == family]
+        if len(candidates) != 1:
+            return
+        definition, context = candidates[0]
+        cid = definition.cid
+        if cid not in self.configured:
+            return
+        interface, primary = self.configured[cid]
+        if primary.version == family or (family == 6 and cid in self.ipv6_owned) or (family == 4 and cid in self.ipv4_owned):
+            return
+        if not self.created[cid].issubset(self.identity(contexts)):
+            raise RuntimeError('direct PDP changed before adding address family')
+        if family == 4:
+            owned = ipaddress.IPv4Interface(f'{context.local}/{self.prefix}')
+            self.ipv4_owned[cid] = owned
+            try:
+                self.device('ip', 'addr', 'add', str(owned), 'dev', interface)
+            except (OSError, subprocess.SubprocessError):
+                current = self.device('ip', '-o', 'addr', 'show', 'dev', interface)
+                if str(owned) in re.findall(r'\binet\s+(\S+)', current):
+                    self.device('ip', 'addr', 'del', str(owned), 'dev', interface)
+                del self.ipv4_owned[cid]
+                raise
+            return
+        if not context.local.is_link_local:
+            raise RuntimeError('direct PDP did not provide a link-local IPv6 identifier')
+        link_address = ipaddress.IPv6Interface(f'{context.local}/64')
+        self.ipv6_owned[cid] = {link_address}
+        try:
+            self.device('ip', '-6', 'addr', 'add', str(link_address), 'dev', interface)
+            prefix = discover_prefix(self.serial, interface, context.local)
+            global_address = address_from_prefix(prefix, context.local)
+            self.ipv6_owned[cid].add(global_address)
+            self.device('ip', '-6', 'addr', 'add', str(global_address), 'dev', interface)
+        except (OSError, subprocess.SubprocessError, RuntimeError, ValueError):
+            addresses = self.device('ip', '-o', 'addr', 'show', 'dev', interface)
+            current = {ipaddress.IPv6Interface(a) for a in re.findall(r'\binet6\s+(\S+)', addresses)}
+            for owned in self.ipv6_owned[cid] & current:
+                self.device('ip', '-6', 'addr', 'del', str(owned), 'dev', interface)
+            del self.ipv6_owned[cid]
+            raise
+
     def release_unaddressed(self, cid, definition, interface):
         definitions = [item for item in context_definitions(self.at.at('AT+CGDCONT?')) if item.cid == cid]
         if definitions != [definition]:
@@ -356,7 +404,10 @@ class DirectPDPActivator(IMSActivator):
         if cid not in self.created:
             return
         stored_interface, stored_address = self.configured[cid]
-        if interface != stored_interface or address != stored_address:
+        owned_addresses = {stored_address} | {item.ip for item in self.ipv6_owned.get(cid, set())}
+        if cid in self.ipv4_owned:
+            owned_addresses.add(self.ipv4_owned[cid].ip)
+        if interface != stored_interface or address not in owned_addresses:
             raise RuntimeError('direct PDP interface ownership is uncertain')
         active = context_activity(self.at.at('AT+CGACT?')).get(cid)
         if active is None:
@@ -375,7 +426,8 @@ class DirectPDPActivator(IMSActivator):
         ipv4 = re.findall(r'\binet\s+(\S+)', addresses)
         ipv6 = re.findall(r'\binet6\s+(\S+)', addresses)
         owned6 = self.ipv6_owned.get(cid, set())
-        expected4 = [f'{address}/{self.prefix}'] if address.version == 4 else []
+        expected4 = ([f'{stored_address}/{self.prefix}'] if stored_address.version == 4 else
+                     [str(self.ipv4_owned[cid])] if cid in self.ipv4_owned else [])
         if (ipv4 not in ([], expected4) or
                 any(not ipaddress.IPv6Interface(a).ip.is_link_local and
                     ipaddress.IPv6Interface(a) not in owned6 for a in ipv6)):
@@ -397,6 +449,7 @@ class DirectPDPActivator(IMSActivator):
                 raise RuntimeError('direct PDP deactivation was not confirmed')
         del self.configured[cid]
         self.ipv6_owned.pop(cid, None)
+        self.ipv4_owned.pop(cid, None)
         del self.created[cid]
         self._finish_profile_change(cid)
         print(f'Direct PDP {cid} and interface {interface} released.', flush=True)
