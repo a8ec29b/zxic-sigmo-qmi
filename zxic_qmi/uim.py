@@ -744,8 +744,9 @@ class UIM:
             else:
                 self.profile_reads.pop(channel)
                 data = prefix + response[:-2]
-                if (response[-2:] == b'\x90\x00' or response[-2] == 0x91) and self.profile_truncated(data):
-                    logging.warning('truncated eUICC profile list; repeating read-only query')
+                invalid_first = not prefix and data and self.profile_size(data) != len(data)
+                if (response[-2:] == b'\x90\x00' or response[-2] == 0x91) and (self.profile_truncated(data) or invalid_first):
+                    logging.warning('invalid eUICC profile list; repeating read-only query')
                     full = self.read_profile_list(query)
                     if not full.startswith(prefix):
                         raise RuntimeError('eUICC profile list changed during recovery')

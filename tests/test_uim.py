@@ -613,6 +613,26 @@ class UIMTest(unittest.TestCase):
             self.assertEqual(sum('E2910010BF2D' in command for command in at.commands), 2)
             uim.shutdown(close_channels=False)
 
+    def test_invalid_first_profile_segment_recovers_read_only_query(self):
+        class ProfileAT:
+            def __init__(self):
+                self.responses = iter(('6105', 'DEADBEEF9000', '6105', 'BF2D0211229000'))
+
+            def at(self, command):
+                response = next(self.responses)
+                return f'+ZSIM: {len(response)},{response},0\r\nOK\r\n'
+
+        uim = UIM(ProfileAT())
+        uim.channels.add(1)
+        uim.euicc_channels.add(1)
+        def send(command):
+            return dict(uim.send({0x10: b'\x01', 0x02: len(command).to_bytes(2, 'little') + command}))[0x10][2:]
+
+        self.assertEqual(send(bytes.fromhex('81E2910010BF2D0D5C0B5A4F9F70909192939495B7')), bytes.fromhex('6105'))
+        with self.assertLogs(level='WARNING'):
+            self.assertEqual(send(bytes.fromhex('81C0000005')), bytes.fromhex('BF2D0211229000'))
+        uim.shutdown(close_channels=False)
+
     def test_failed_profile_continuation_discards_partial_list(self):
         at = FakeAT()
         uim = UIM(at)
