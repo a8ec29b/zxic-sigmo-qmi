@@ -65,6 +65,46 @@ class DirectPDPActivator(IMSActivator):
             rows = db.execute('SELECT cid FROM pending_profiles WHERE imei=?', (imei,)).fetchall()
         return self.pending | {row[0] for row in rows}
 
+    def reconcile_inactive(self):
+        """Clear old activation records only after confirming their resources are idle."""
+        with self._profile_store() as (db, imei):
+            records = db.execute('SELECT cid FROM pending_profiles WHERE imei=? AND operation=?',
+                                 (imei, 'activate')).fetchall()
+        if not records:
+            return
+        processes = self.device('ps')
+        if re.search(r'zxic-(?:ipv6|tun)-relay', processes):
+            logging.warning('pending PDP reconciliation skipped: device relay is running')
+            return
+        for command in (('iptables', '-S'), ('ip6tables', '-S')):
+            if re.search(r'ZXIC_IMS_|\bzxic[0-9]+\b', self.device(*command)):
+                logging.warning('pending PDP reconciliation skipped: relay rules remain')
+                return
+        nat_rules = self.device('iptables', '-t', 'nat', '-S')
+        active = context_activity(self.at.at('AT+CGACT?'))
+        for (cid,) in records:
+            interface = self.interfaces.get(cid)
+            if interface is None or active.get(cid) is not False:
+                continue
+            if any(re.search(r'(?:^|\s)-o\s+' + re.escape(interface) + r'(?:\s|$)', line)
+                   for line in nat_rules.splitlines()):
+                continue
+            link = self.device('ip', '-o', 'link', 'show', interface)
+            match = re.search(r'<([^>]*)>', link)
+            addresses = self.device('ip', '-o', 'addr', 'show', 'dev', interface)
+            if not match or 'UP' in match.group(1).split(',') or re.search(r'\binet6?\s', addresses):
+                continue
+            for version in ('-4', '-6'):
+                routes = self.device('ip', version, 'route', 'show', 'table', 'all')
+                if re.search(r'\bdev\s+' + re.escape(interface) + r'(?:\s|$)', routes):
+                    break
+                rules = self.device('ip', version, 'rule', 'show')
+                if re.search(r'\b(?:iif|oif)\s+' + re.escape(interface) + r'(?:\s|$)', rules):
+                    break
+            else:
+                self._finish_profile_change(cid)
+                logging.warning('cleared inactive, idle direct PDP activation record for CID %d', cid)
+
     def _begin_profile_change(self, cid, operation):
         if self.profile_db is not None:
             with self._profile_store() as (db, imei):

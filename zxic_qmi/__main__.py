@@ -95,6 +95,8 @@ def main():
                 activator = DirectPDPActivator(at, serial, direct['interfaces'], direct.get('prefix', 24),
                                                direct.get('create_profiles') is True,
                                                os.path.join(os.path.dirname(os.path.abspath(args.wms_db)), 'direct-profiles.sqlite3'))
+                if direct.get('reconcile_inactive') is True:
+                    activator.reconcile_inactive()
             elif config.get('activate_data') is True:
                 if config.get('activate_ims') is not True or config.get('shared_ipv4'):
                     raise ValueError('activate_data requires activate_ims and no shared_ipv4')

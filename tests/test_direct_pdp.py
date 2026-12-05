@@ -254,6 +254,30 @@ class DirectPDPTest(unittest.TestCase):
                 activator.release(3, 'wan3', contexts[0][1].local)
                 self.assertEqual(restarted.pending_profiles(), set())
 
+    def test_reconcile_only_inactive_idle_activation_records(self):
+        original = self.at.at
+        self.at.at = lambda command, timeout=None: ('+CGSN: 123456789012345\r\nOK' if command == 'AT+CGSN'
+                                                    else original(command, timeout))
+        for situation in ('idle', 'active', 'link-up', 'relay', 'rule', 'nat-rule', 'modify'):
+            with self.subTest(situation=situation), tempfile.TemporaryDirectory() as directory:
+                self.at.active = situation == 'active'
+                self.up = situation == 'link-up'
+                self.address = False
+                activator = DirectPDPActivator(self.at, 'serial', {'3': 'wan3'}, profile_db=directory+'/profiles.db')
+                activator._begin_profile_change(3, 'modify' if situation == 'modify' else 'activate')
+                activator.pending.clear()
+                def device(*args):
+                    if args == ('ps',):
+                        return '/tmp/zxic-ipv6-relay-arm' if situation == 'relay' else ''
+                    if args in (('iptables', '-S'), ('ip6tables', '-S')):
+                        return '-N ZXIC_IMS_123' if situation == 'rule' else ''
+                    if args == ('iptables', '-t', 'nat', '-S'):
+                        return '-A POSTROUTING -s 198.18.0.2/32 -o wan3 -j MASQUERADE' if situation == 'nat-rule' else ''
+                    return self.device(*args)
+                with patch.object(activator, 'device', side_effect=device):
+                    activator.reconcile_inactive()
+                    self.assertEqual(activator.pending_profiles(), set() if situation == 'idle' else {3})
+
     def test_ims_uses_existing_definition_and_releases(self):
         original = self.at.at
         def ims_at(command, timeout=None):
