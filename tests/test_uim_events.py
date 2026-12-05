@@ -75,6 +75,25 @@ class UIMEventsTest(unittest.TestCase):
             with self.assertLogs(level='WARNING'):
                 self.assertEqual(uim.poll_events(10), [])
             self.assertEqual(uim.event_snapshot, (7, b'1234567890'))
+            self.assertIsNone(uim.observed_sms_identity)
+        finally:
+            uim.shutdown()
+
+    def test_internal_card_monitor_runs_without_qmi_subscribers(self):
+        uim = TestUIM()
+        cat = CAT(uim)
+        try:
+            uim.monitor_card = True
+            uim.on_card_change = cat.card_changed
+            self.assertEqual(uim.poll_events(0), [])
+            self.assertEqual(uim.observed_sms_identity, b'1234567890')
+            uim.register_events(7, {1: struct.pack('<I', 1)})
+            uim.release(7)
+            cat.cached_menu = b'old menu'
+            uim.iccid = b'9876543210'
+            self.assertEqual(uim.poll_events(10), [])
+            self.assertEqual(uim.observed_sms_identity, b'9876543210')
+            self.assertIsNone(cat.cached_menu)
         finally:
             uim.shutdown()
 

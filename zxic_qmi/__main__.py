@@ -59,6 +59,7 @@ def main():
         stack.enter_context(link)
         os.makedirs(os.path.dirname(os.path.abspath(args.auth_db)), exist_ok=True)
         uim, dms, nas = UIM(at, args.auth_db, args.sim_command), DMS(at), NAS(at)
+        uim.monitor_card = True
         if args.sim_command == 'auto':
             try:
                 uim.detect_sim_command()
@@ -69,11 +70,8 @@ def main():
         cat = CAT(uim, stk_notifications)
         uim.on_card_change = cat.card_changed
         os.makedirs(os.path.dirname(os.path.abspath(args.wms_db)), exist_ok=True)
-        def observed_sms_identity():
-            snapshot = uim.event_snapshot
-            return snapshot[1] if snapshot and snapshot[0] == 7 and snapshot[1] else None
-
-        wms = WMS(at, args.wms_db, uim.sms_identity, sms_notifications, observed_sms_identity)
+        wms = WMS(at, args.wms_db, uim.sms_identity, sms_notifications,
+                  lambda: uim.observed_sms_identity)
         voice = VoiceUSSD(at, time.monotonic) if args.experimental_ussd or config.get('experimental_ussd') is True else None
         if voice:
             at.ussd_event = voice.notifications.put

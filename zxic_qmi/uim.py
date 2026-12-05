@@ -72,6 +72,8 @@ class UIM:
         self.event_snapshot = None
         self.event_iccid = b''
         self.event_pin = None
+        self.monitor_card = False
+        self.observed_sms_identity = None
         self.next_event_poll = 0
         self.on_card_change = None
         self.auth_db = sqlite3.connect(auth_database)
@@ -104,7 +106,7 @@ class UIM:
             self.event_clients[client] = mask
         else:
             self.event_clients.pop(client, None)
-        if not self.event_clients:
+        if not self.event_clients and not self.monitor_card:
             self.event_snapshot = None
             self.event_iccid = b''
             self.event_pin = None
@@ -122,7 +124,7 @@ class UIM:
                 else:
                     logging.warning('closed SIM channel %d left open by released client %d', channel, client)
         self.event_clients.pop(client, None)
-        if not self.event_clients:
+        if not self.event_clients and not self.monitor_card:
             self.event_snapshot = None
             self.event_iccid = b''
             self.event_pin = None
@@ -132,7 +134,7 @@ class UIM:
 
     def poll_events(self, now=None):
         now = time.monotonic() if now is None else now
-        if not self.event_clients or now < self.next_event_poll:
+        if (not self.event_clients and not self.monitor_card) or now < self.next_event_poll:
             return []
         self.next_event_poll = now + 10
         try:
@@ -155,6 +157,7 @@ class UIM:
                         self.event_iccid = iccid
                     if pin is not None:
                         self.event_pin = pin
+                    self.observed_sms_identity = iccid or None
                     return []
                 mask = 0
                 for value in self.event_clients.values():
@@ -182,7 +185,9 @@ class UIM:
                 if card_changed and self.on_card_change:
                     self.on_card_change()
                 self.event_snapshot = snapshot
+                self.observed_sms_identity = iccid or None
         except RuntimeError as error:
+            self.observed_sms_identity = None
             logging.warning('SIM status monitoring failed: %s', error)
             return []
         indications = []
