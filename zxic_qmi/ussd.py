@@ -1,5 +1,6 @@
 """Experimental QMI Voice to AT+CUSD adapter."""
 import csv
+import logging
 import queue
 import re
 import struct
@@ -127,7 +128,7 @@ class VoiceUSSD:
                 status, text, dcs = parse_notification(line)
                 if status in (0, 1):
                     if text is None or dcs != 15 or not all(c in _COMMON for c in text):
-                        raise ValueError('unverified CUSD response encoding')
+                        raise ValueError(f'unverified CUSD response encoding (status={status}, dcs={dcs}, length={len(text) if text is not None else None})')
                     data = text.encode('ascii')
                     if len(data) > 182:
                         raise ValueError('CUSD response too long')
@@ -147,12 +148,14 @@ class VoiceUSSD:
                         self.pending = self.deadline = None
                     self.waiting = self.uncertain = False
                     self.event(0x3d)
-            except (ValueError, csv.Error):
+            except (ValueError, csv.Error) as error:
+                logging.warning('cannot process USSD notification: %s', error)
                 if self.pending:
                     self.out.append(self.pending.response(error=94))
                     self.pending = self.deadline = None
                 self.uncertain = True
         if self.pending and self.clock() >= self.deadline:
+            logging.warning('USSD request timed out without a usable notification')
             self.out.append(self.pending.response(error=3))
             self.pending = self.deadline = None
             self.uncertain = True

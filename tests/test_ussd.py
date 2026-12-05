@@ -1,4 +1,7 @@
 import unittest
+import tempfile
+from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 from zxic_qmi.uim import Malformed, Unsupported
 from zxic_qmi.ussd import at_request, parse_notification
@@ -126,6 +129,25 @@ class VoiceUSSDTest(unittest.TestCase):
 
 
 class USSDDispatchTest(unittest.TestCase):
+    def test_relay_configuration_enables_experimental_ussd(self):
+        from zxic_qmi.__main__ import main
+
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / 'relay.json'
+            config.write_text('{"experimental_ussd": true}')
+            at = MagicMock()
+            at.__enter__.return_value = at
+            args = ['zxic_qmi', '--device', '3-4', '--experimental-ims-relay', str(config),
+                    '--auth-db', str(Path(directory) / 'auth.db'), '--wms-db', str(Path(directory) / 'wms.db')]
+            with patch('sys.argv', args), patch('zxic_qmi.__main__.USBAT', return_value=at), \
+                 patch('zxic_qmi.__main__.UIM'), patch('zxic_qmi.__main__.DMS'), \
+                 patch('zxic_qmi.__main__.NAS'), patch('zxic_qmi.__main__.CAT'), \
+                 patch('zxic_qmi.__main__.WMS'), \
+                 patch('zxic_qmi.__main__.VoiceUSSD', side_effect=RuntimeError('voice configured')) as voice:
+                with self.assertRaisesRegex(RuntimeError, 'voice configured'):
+                    main()
+                voice.assert_called_once()
+
     def test_pending_ussd_does_not_block_sim_and_uses_original_transaction(self):
         import struct
         from zxic_qmi.dispatch import Dispatcher

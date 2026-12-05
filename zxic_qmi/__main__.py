@@ -40,6 +40,7 @@ def main():
     parser.add_argument('--experimental-ussd', action='store_true', help='enable unverified QMI Voice USSD translation')
     parser.add_argument('--experimental-ims-relay', type=Path, help='JSON configuration for the ADB IMS relay')
     args = parser.parse_args()
+    config = json.loads(args.experimental_ims_relay.read_text()) if args.experimental_ims_relay else {}
     signal.signal(signal.SIGTERM, lambda *_: raise_exit())
     stk_notifications = queue.SimpleQueue()
     sms_notifications = queue.SimpleQueue()
@@ -61,7 +62,7 @@ def main():
         uim.on_card_change = cat.card_changed
         os.makedirs(os.path.dirname(os.path.abspath(args.wms_db)), exist_ok=True)
         wms = WMS(at, args.wms_db, uim.sms_identity, sms_notifications)
-        voice = VoiceUSSD(at, time.monotonic) if args.experimental_ussd else None
+        voice = VoiceUSSD(at, time.monotonic) if args.experimental_ussd or config.get('experimental_ussd') is True else None
         if voice:
             at.ussd_event = voice.notifications.put
         data_paths = list(Path(f'/sys/devices/zxic-qmi:1.{at.port}/net').glob('*/qmi/aggregation'))
@@ -72,7 +73,6 @@ def main():
         activator = None
         band_write = False
         if args.experimental_ims_relay:
-            config = json.loads(args.experimental_ims_relay.read_text())
             serial = (at.path / 'serial').read_text().strip()
             band_write = config.get('vendor_band_write') is True
             router_pool = QmapRouterPool()
