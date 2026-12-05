@@ -48,12 +48,15 @@ class WDSTest(unittest.TestCase):
         control = Mock()
         control.create_profile.return_value = 3
         control.profile_name.return_value = 'wwan-go-3'
+        control.profile_names.return_value = {1: 'wwan-go-3'}
         wds = WDS(AT(), direct_profiles=control)
         fields = {1: b'\0', 0x10: b'wwan-go-3', 0x11: b'\x03', 0x14: b'cmhk',
                   0x2f: b'\0', 0xdd: bytes(8)}
         wds.request(1, 0x27, fields)
         control.create_profile.assert_called_once_with('cmhk', 'IPV4V6', 'wwan-go-3')
         self.assertEqual(dict(wds.request(1, 0x2b, {1: b'\0\x01'}))[0x10], b'wwan-go-3')
+        listing = dict(wds.request(1, 0x2a, {}))[1]
+        self.assertEqual(listing, b'\x02\x00\x01\x09wwan-go-3\x00\x02\x00')
 
     def test_direct_profile_update_translates_apn_and_pdp_type(self):
         control = Mock()

@@ -600,7 +600,11 @@ class WDS:
             if profile_type != b'\0':
                 raise Unsupported()
             definitions, vendor = self.profiles()
-            entries = [bytes((0, item.cid, 0)) for item in definitions]
+            names = self.direct_profiles.profile_names(definitions) if self.direct_profiles is not None else {}
+            entries = []
+            for item in definitions:
+                name = names.get(item.cid, '').encode('utf-8')
+                entries.append(bytes((0, item.cid, len(name))) + name)
             for qmi_id, item in vendor.items():
                 if self.vendor_control is not None and item.family == 6 and vendor_families(item, vendor) == {4, 6}:
                     continue
