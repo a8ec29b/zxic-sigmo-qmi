@@ -52,6 +52,9 @@ class DispatcherTest(unittest.TestCase):
             def release(self, client):
                 self.calls.append(('release', client))
 
+            def client_in_use(self, client):
+                return False
+
         class UIMStub:
             euicc_channels = set()
 
@@ -78,6 +81,11 @@ class DispatcherTest(unittest.TestCase):
             self.assertTrue(started.wait(2))
             self.assertEqual(dispatcher.submit(request(0x3f, [])), [])
             self.assertEqual(dispatcher.submit(release), [])
+            alloc_payload = b'\x01\x01\x00\x01'
+            alloc_body = struct.pack('<BBHH', 0, 9, 0x22, len(alloc_payload)) + alloc_payload
+            allocate = struct.pack('<BHBBB', 1, len(alloc_body) + 5, 0, 0, 0) + alloc_body
+            allocated, = dispatcher.submit(allocate)
+            self.assertEqual(allocated[-5:], b'\x01\x02\x00\x01\x02')
             self.assertEqual(len(dispatcher.submit(dms_request(0x2D))), 1)
             self.assertEqual(dms.calls, [0x2D])
             self.assertEqual(uim.calls, [])

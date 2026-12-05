@@ -36,7 +36,7 @@ class Dispatcher:
         if req.service in (1, 5, 10, 11, 0x1a):
             return True
         if req.service == 0:
-            return True
+            return req.message not in (0x21, 0x22, 0x27)
         return ((req.service == 2 and req.message == 0x2e) or
                 (req.service == 3 and req.message in (0x21, 0x22, 0x23, 0x33)))
 

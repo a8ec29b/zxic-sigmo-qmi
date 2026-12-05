@@ -123,9 +123,9 @@ def main():
                             cat.poll()
                             for indication in uim.poll_events():
                                 os.write(bridge.fileno(), indication)
-                        for indication in nas.poll_events():
-                            os.write(bridge.fileno(), indication)
                         if not dispatcher.wds_busy():
+                            for indication in nas.poll_events():
+                                os.write(bridge.fileno(), indication)
                             for indication in wds.poll_events():
                                 os.write(bridge.fileno(), indication)
                             for indication in wms.process_notifications():
