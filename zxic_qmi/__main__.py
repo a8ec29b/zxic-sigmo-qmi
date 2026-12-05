@@ -1,4 +1,5 @@
 import argparse
+from contextlib import ExitStack, nullcontext
 import json
 import logging
 import os
@@ -27,6 +28,7 @@ from .qmap_router import QmapRouterPool
 from .vendor_apn import read_vendor_apns
 from .vendor_apn_control import VendorAPNControl
 from .vendor_info import cpnv_identity, hardware_revision
+from .usb_link import USBLink
 
 
 def main():
@@ -47,8 +49,14 @@ def main():
     at = USBAT(args.device)
     at.stk_event = stk_notifications.put
     at.sms_event = sms_notifications.put
-    with at:
+    usb_config = config.get('usb_link')
+    if usb_config is not None and config.get('direct_pdp') is None:
+        raise ValueError('usb_link requires direct_pdp')
+    link = (USBLink(args.device, (at.path / 'serial').read_text().strip(), config['host'], config['peer'], usb_config)
+            if usb_config is not None else nullcontext())
+    with at, ExitStack() as stack:
         at.start_atr_notifications()
+        stack.enter_context(link)
         os.makedirs(os.path.dirname(os.path.abspath(args.auth_db)), exist_ok=True)
         uim, dms, nas = UIM(at, args.auth_db, args.sim_command), DMS(at), NAS(at)
         if args.sim_command == 'auto':
