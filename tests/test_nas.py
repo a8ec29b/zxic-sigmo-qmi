@@ -233,6 +233,15 @@ class NASTest(unittest.TestCase):
         self.assertEqual(struct.unpack('<bbhh', dict(NAS(at).request(0x4F, {}))[0x14]),
                          (-41, -23, -100, 60))
 
+    def test_stale_vendor_cell_does_not_override_current_signal(self):
+        at = FakeAT('+CEREG: 2,5,"5908","08057704",7\r\nOK', '')
+        at.responses['AT+CSQ'] = '+CSQ: 142,99,17\r\nOK'
+        at.responses['AT+CESQ'] = '+CESQ: 99,99,255,255,23,41\r\nOK'
+        at.responses['AT+ZEMSCIQ=1'] = '+ZEMSCIQ: 1,16,134575877,255,22792,"46001",80,1650,3,41,23,255,5,0,0\r\nOK'
+        at.responses['AT+ZEPCG=31,1,0'] = '+ZEPCG: 31,1,1,6\r\nOK'
+        self.assertEqual(struct.unpack('<bbhh', dict(NAS(at).request(0x4F, {}))[0x14]),
+                         (-128, -9, -100, 60))
+
     def test_standard_csq_is_not_reported_as_gsm_on_lte_or_unknown_rat(self):
         for cops in ('+COPS: 0,2,"53001",7\r\nOK', '+COPS: 0\r\nOK'):
             at = FakeAT('+CEREG: 2,2\r\nOK', '', cops)

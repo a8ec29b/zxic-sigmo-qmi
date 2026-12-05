@@ -53,7 +53,9 @@ def _lte_signal(at):
         match = re.search(r'(?m)^\s*\+ZEMSCIQ:\s*([^\r\n]+)', cell)
         if match:
             fields = next(csv.reader([match.group(1)], skipinitialspace=True))
-            if len(fields) > 10 and fields[0].strip() == '1':
+            if (len(fields) > 10 and fields[0].strip() == '1' and
+                    int(fields[2]) == int(registration[3], 16) and
+                    int(fields[4]) == int(registration[2], 16)):
                 raw_rssi, raw_rsrq = int(fields[9]), int(fields[10])
                 if 0 <= raw_rssi <= 127:
                     rssi_dbm = -raw_rssi
