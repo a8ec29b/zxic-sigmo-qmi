@@ -1,8 +1,10 @@
 """Experimental direct AT activation for IPv4 PDP contexts."""
 import csv
+from contextlib import contextmanager
 import ipaddress
 import logging
 import re
+import sqlite3
 import subprocess
 import time
 
@@ -14,7 +16,7 @@ from .usb_at import ATCommandError
 class DirectPDPActivator(IMSActivator):
     """Own a configured CID/interface pair for one bridge process lifetime."""
 
-    def __init__(self, at, serial, interfaces, prefix=24, create_profiles=False):
+    def __init__(self, at, serial, interfaces, prefix=24, create_profiles=False, profile_db=None):
         super().__init__(at, serial, release_on_stop=True)
         self.interfaces = {int(cid): name for cid, name in interfaces.items()}
         if (not self.interfaces or any(not 1 <= cid <= 255 or
@@ -28,6 +30,35 @@ class DirectPDPActivator(IMSActivator):
         self.pending = set()
         self.configured = {}
         self.create_profiles = create_profiles
+        self.profile_db = profile_db
+
+    @contextmanager
+    def _profile_store(self):
+        if self.profile_db is None:
+            raise RuntimeError('direct profile metadata storage is unavailable')
+        response = self.at.at('AT+CGSN')
+        match = re.search(r'(?m)^\s*\+CGSN:\s*(\d{15})\s*$', response)
+        if not match:
+            raise RuntimeError('cannot identify modem for profile metadata')
+        try:
+            db = sqlite3.connect(self.profile_db)
+            try:
+                db.execute('CREATE TABLE IF NOT EXISTS names (imei TEXT, cid INTEGER, apn TEXT, '
+                           'pdp_type TEXT, name TEXT, PRIMARY KEY (imei, cid))')
+                with db:
+                    yield db, match.group(1)
+            finally:
+                db.close()
+        except sqlite3.Error as error:
+            raise RuntimeError('direct profile metadata storage failed') from error
+
+    def profile_name(self, definition):
+        if self.profile_db is None:
+            return ''
+        with self._profile_store() as (db, imei):
+            row = db.execute('SELECT name FROM names WHERE imei=? AND cid=? AND apn=? AND pdp_type=?',
+                             (imei, definition.cid, definition.apn, definition.pdp_type)).fetchone()
+            return row[0] if row else ''
 
     def device(self, *args):
         return subprocess.run(['adb', '-s', self.serial, 'shell', *args], check=True,
@@ -41,13 +72,18 @@ class DirectPDPActivator(IMSActivator):
             raise RuntimeError('direct IMS activation supports IPv4 only')
         return self._acquire_ipv4('ims', cid, allow_create=False)
 
-    def create_profile(self, apn, pdp_type):
+    def create_profile(self, apn, pdp_type, name=''):
         if not self.create_profiles:
             raise RuntimeError('direct profile creation is disabled')
         if not re.fullmatch(r'[A-Za-z0-9.-]{1,100}', apn) or apn.casefold() == 'ims':
             raise ValueError('invalid data APN')
         if pdp_type not in ('IP', 'IPV6', 'IPV4V6'):
             raise ValueError('unsupported PDP type')
+        if len(name.encode('utf-8')) > 255:
+            raise ValueError('profile name is too long')
+        if name or self.profile_db is not None:
+            with self._profile_store():
+                pass
         definitions = context_definitions(self.at.at('AT+CGDCONT?'))
         activities = context_activity(self.at.at('AT+CGACT?'))
         if not activities:
@@ -62,6 +98,13 @@ class DirectPDPActivator(IMSActivator):
         matches = [item for item in context_definitions(self.at.at('AT+CGDCONT?')) if item.cid == cid]
         if len(matches) != 1 or (matches[0].pdp_type, matches[0].apn) != (pdp_type, apn):
             raise RuntimeError('direct PDP definition was not confirmed')
+        if self.profile_db is not None:
+            with self._profile_store() as (db, imei):
+                if name:
+                    db.execute('INSERT OR REPLACE INTO names VALUES (?,?,?,?,?)',
+                               (imei, cid, apn, pdp_type, name))
+                else:
+                    db.execute('DELETE FROM names WHERE imei=? AND cid=?', (imei, cid))
         self.pending.remove(cid)
         return cid
 
@@ -80,6 +123,9 @@ class DirectPDPActivator(IMSActivator):
         if sorted(after, key=lambda item: item.cid) != sorted(
                 (item for item in definitions if item.cid != cid), key=lambda item: item.cid):
             raise RuntimeError('direct PDP deletion was not confirmed')
+        if self.profile_db is not None:
+            with self._profile_store() as (db, imei):
+                db.execute('DELETE FROM names WHERE imei=? AND cid=?', (imei, cid))
         self.pending.remove(cid)
 
     def update_profile(self, cid, apn=None, pdp_type=None):
@@ -94,6 +140,7 @@ class DirectPDPActivator(IMSActivator):
         if len(rows) != 1 or len(rows[0]) != 10:
             raise RuntimeError('PDP profile parameters are not supported')
         row = rows[0]
+        original_name = self.profile_name(next(item for item in context_definitions(response) if item.cid == cid))
         address = row[3].strip()
         zero_address = not address or all(part == '0' for part in address.split('.'))
         if (row[2].casefold() == 'ims' or not zero_address or
@@ -115,6 +162,10 @@ class DirectPDPActivator(IMSActivator):
                 (matches[0][1].upper(), matches[0][2]) != (pdp_type, apn) or
                 [v.strip() for v in matches[0][4:]] != [v.strip() for v in row[4:]]):
             raise RuntimeError('PDP profile modification was not confirmed')
+        if original_name:
+            with self._profile_store() as (db, imei):
+                db.execute('UPDATE names SET apn=?, pdp_type=? WHERE imei=? AND cid=?',
+                           (apn, pdp_type, imei, cid))
 
     def acquire_data(self, apn, cid=None, family=None):
         if family != 4 or not apn or apn.casefold() == 'ims':

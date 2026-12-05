@@ -1,4 +1,5 @@
 import ipaddress
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -336,6 +337,45 @@ class DirectPDPTest(unittest.TestCase):
         activator.delete_profile(3)
         self.assertFalse(at.defined)
         self.assertEqual(activator.pending, set())
+
+    def test_named_profile_persists_and_is_bound_to_its_definition(self):
+        class ProfileAT:
+            defined = False
+            apn = 'cmhk'
+            def at(self, command):
+                if command == 'AT+CGSN':
+                    return '+CGSN: 123456789012345\r\nOK'
+                if command == 'AT+CGACT?':
+                    return '+CGACT: 1,1\r\n' + ('+CGACT: 3,0\r\n' if self.defined else '')
+                if command == 'AT+CGDCONT?':
+                    return ('+CGDCONT: 1,"IPV4V6","web"\r\n' +
+                            (f'+CGDCONT: 3,"IPV4V6","{self.apn}","0.0.0.0",0,0,0,0,0,0\r\n' if self.defined else ''))
+                if command.startswith('AT+CGDCONT=3,"'):
+                    self.apn = command.split('"')[3]
+                    self.defined = True
+                    return 'OK'
+                if command == 'AT+CGDCONT=3':
+                    self.defined = False
+                    return 'OK'
+                raise AssertionError(command)
+        from zxic_qmi.pdp import context_definitions
+        at = ProfileAT()
+        with tempfile.TemporaryDirectory() as directory:
+            db = directory + '/profiles.sqlite3'
+            activator = DirectPDPActivator(at, 'serial', {'3': 'wan3'}, create_profiles=True, profile_db=db)
+            self.assertEqual(activator.create_profile('cmhk', 'IPV4V6', 'wwan-go-3'), 3)
+            restarted = DirectPDPActivator(at, 'serial', {'3': 'wan3'}, create_profiles=True, profile_db=db)
+            definition = context_definitions(at.at('AT+CGDCONT?'))[1]
+            self.assertEqual(restarted.profile_name(definition), 'wwan-go-3')
+            restarted.update_profile(3, 'internet')
+            definition = context_definitions(at.at('AT+CGDCONT?'))[1]
+            self.assertEqual(restarted.profile_name(definition), 'wwan-go-3')
+            at.apn = 'external'
+            self.assertEqual(restarted.profile_name(context_definitions(at.at('AT+CGDCONT?'))[1]), '')
+            at.apn = 'internet'
+            restarted.delete_profile(3)
+            restarted.create_profile('internet', 'IPV4V6')
+            self.assertEqual(restarted.profile_name(context_definitions(at.at('AT+CGDCONT?'))[1]), '')
 
 
 if __name__ == '__main__':

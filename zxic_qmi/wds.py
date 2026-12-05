@@ -485,7 +485,7 @@ class WDS:
             for tag, size in ((1, 1), (0x11, 1), (0x1d, 1), (0x2f, 1), (0xdd, 8)):
                 if tag in tlvs and len(tlvs[tag]) != size:
                     raise Malformed()
-            if (tlvs[1] != b'\0' or tlvs.get(0x10, b'') or tlvs.get(0x1b, b'') or
+            if (tlvs[1] != b'\0' or tlvs.get(0x1b, b'') or
                     tlvs.get(0x1c, b'') or tlvs.get(0x1d, b'\0') != b'\0' or
                     tlvs.get(0x2f, b'\0') != b'\0' or tlvs.get(0xdd, bytes(8)) != bytes(8)):
                 raise Unsupported()
@@ -493,7 +493,8 @@ class WDS:
             pdp_type = types.get(tlvs.get(0x11, b'\0')[0])
             if pdp_type is None or 0x14 not in tlvs:
                 raise Unsupported()
-            cid = self.direct_profiles.create_profile(tlvs[0x14].decode('ascii'), pdp_type)
+            cid = self.direct_profiles.create_profile(tlvs[0x14].decode('ascii'), pdp_type,
+                                                      tlvs.get(0x10, b'').decode('utf-8'))
             return [(1, bytes((0, cid)))]
         if message == 0x27 and self.vendor_control is not None:
             if set(tlvs) - {1, 0x10, 0x11, 0x14, 0x1b, 0x1c, 0x1d, 0x2f, 0xdd}:
@@ -618,6 +619,10 @@ class WDS:
             definition = next((item for item in definitions if item.cid == profile[1]), None)
             if definition is not None:
                 values = [(0x14, definition.apn.encode('ascii'))]
+                if self.direct_profiles is not None:
+                    name = self.direct_profiles.profile_name(definition)
+                    if name:
+                        values.append((0x10, name.encode('utf-8')))
                 pdp_type = {'IP': 0, 'IPV6': 2, 'IPV4V6': 3, 'NON-IP': 4}.get(definition.pdp_type)
             elif (item := vendor.get(profile[1])) is not None:
                 families = vendor_families(item, vendor)
