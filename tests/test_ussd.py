@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, patch
 
 from zxic_qmi.uim import Malformed, Unsupported
 from zxic_qmi.ussd import at_request, parse_notification
+from zxic_qmi.usb_at import ATCommandError
 
 
 class USSDHelpersTest(unittest.TestCase):
@@ -88,6 +89,32 @@ class VoiceUSSDTest(unittest.TestCase):
         self.voice.request(self.req(0x3c))
         self.voice.request(req)
         self.assertEqual(self.at.commands, ['AT+CUSD=1,"*123#",15', 'AT+CUSD=2', 'AT+CUSD=1,"*123#",15'])
+
+    def test_explicit_originate_rejection_allows_new_request(self):
+        req = self.req(0x3a, {1: b'\1\5*123#'})
+        self.at.on_command = lambda _: (_ for _ in ()).throw(ATCommandError('rejected'))
+        with self.assertRaises(ATCommandError):
+            self.voice.request(req)
+        self.assertFalse(self.voice.uncertain)
+        self.assertIsNone(self.voice.owner)
+        self.assertIsNone(self.voice.pending)
+        self.at.on_command = None
+        self.assertIsNone(self.voice.request(req))
+
+    def test_explicit_answer_rejection_preserves_interactive_session(self):
+        self.voice.request(self.req(0x3a, {1: b'\1\5*123#'}))
+        self.voice.notifications.put('+CUSD: 1,"Choose",15')
+        self.voice.poll()
+        self.at.on_command = lambda _: (_ for _ in ()).throw(ATCommandError('rejected'))
+        answer = self.req(0x3b, {1: b'\1\1' + b'1'})
+        with self.assertRaises(ATCommandError):
+            self.voice.request(answer)
+        self.assertTrue(self.voice.waiting)
+        self.assertFalse(self.voice.uncertain)
+        self.assertEqual(self.voice.owner, 1)
+        self.at.on_command = None
+        self.voice.request(answer)
+        self.assertFalse(self.voice.waiting)
 
     def test_cancel_fails_pending_transaction(self):
         self.voice.request(self.req(0x3a, {1: b'\1\5*123#'}))

@@ -6,6 +6,7 @@ import re
 import struct
 
 from .uim import Malformed, Unsupported
+from .usb_at import ATCommandError
 
 
 # Only characters with the same representation in GSM's default alphabet and
@@ -93,12 +94,18 @@ class VoiceUSSD:
                 raise RuntimeError('USSD session is not ready for this request')
             if req.message == 0x3b and self.owner is not None and self.owner != req.client:
                 raise RuntimeError('USSD session belongs to another client')
+            previous_owner = self.owner
             self.owner = req.client
             if req.message == 0x3a:
                 self.pending = req
                 self.deadline = self.clock() + 25
             try:
                 self.at.at(command)
+            except ATCommandError:
+                if req.message == 0x3a:
+                    self.pending = self.deadline = None
+                self.owner = previous_owner
+                raise
             except RuntimeError:
                 if req.message == 0x3a:
                     self.pending = self.deadline = None
