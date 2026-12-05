@@ -7,6 +7,8 @@ import subprocess
 import uuid
 from pathlib import Path
 
+from .adb_shell import device_command
+
 
 class USBLink:
     def __init__(self, device, serial, host, peer, config, sysfs=Path('/sys/bus/usb/devices')):
@@ -31,7 +33,7 @@ class USBLink:
         return subprocess.run(command, check=True, capture_output=True, text=True, timeout=10).stdout
 
     def device_run(self, *args):
-        return self.run(self.adb + list(args))
+        return device_command(self.serial, args, timeout=8)
 
     def __enter__(self):
         try:
@@ -114,8 +116,8 @@ class USBLink:
                                  (self.added_address, ('ip', 'addr', 'del', str(self.peer), 'dev', self.bridge))):
             if enabled:
                 try:
-                    subprocess.run(self.adb + list(command), check=True, capture_output=True, timeout=3)
-                except (OSError, subprocess.SubprocessError) as error:
+                    self.device_run(*command)
+                except (OSError, RuntimeError, subprocess.SubprocessError) as error:
                     logging.warning('device USB link cleanup failed: %s', error)
 
     def __exit__(self, *_):

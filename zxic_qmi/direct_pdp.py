@@ -8,6 +8,7 @@ import sqlite3
 import subprocess
 import time
 
+from .adb_shell import device_command
 from .ims_activate import IMSActivator, shared_default_route
 from .ipv6_ra import address_from_prefix, discover_prefix
 from .pdp import active_runtime_contexts, context_activity, context_definitions
@@ -89,8 +90,7 @@ class DirectPDPActivator(IMSActivator):
         return self.profile_names([definition]).get(definition.cid, '')
 
     def device(self, *args):
-        return subprocess.run(['adb', '-s', self.serial, 'shell', *args], check=True,
-                              capture_output=True, text=True, timeout=8).stdout
+        return device_command(self.serial, args)
 
     def acquire(self, cid=None):
         raise RuntimeError('direct IMS activation is not implemented')

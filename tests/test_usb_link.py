@@ -25,14 +25,6 @@ class USBLinkTest(unittest.TestCase):
 
     def run_command(self, command):
         self.commands.append(command)
-        if command[:4] == ['adb', '-s', 'serial', 'shell']:
-            if command[-2:] == ['show', 'usblan0']:
-                return self.port
-            if command[-4:] == ['-4', 'addr', 'show', 'br0']:
-                return self.device_address
-            if command[-2:] == ['show', 'br0']:
-                return '13: br0: <UP,LOWER_UP> state UP'
-            return ''
         if command[:4] == ['ip', '-j', '-4', 'addr']:
             return json.dumps([{'addr_info': self.addresses}])
         if command[:4] == ['ip', '-j', '-4', 'route']:
@@ -43,32 +35,44 @@ class USBLinkTest(unittest.TestCase):
             return self.current
         return ''
 
+    def device_command(self, *args):
+        self.commands.append(list(args))
+        if args[-2:] == ('show', 'usblan0'):
+            return self.port
+        if args[-4:] == ('-4', 'addr', 'show', 'br0'):
+            return self.device_address
+        if args[-2:] == ('show', 'br0'):
+            return '13: br0: <UP,LOWER_UP> state UP'
+        return ''
+
     def test_existing_addresses_and_bridge_are_left_untouched(self):
-        with patch.object(self.link, 'run', side_effect=self.run_command):
+        with patch.object(self.link, 'run', side_effect=self.run_command), \
+             patch.object(self.link, 'device_run', side_effect=self.device_command):
             with self.link:
                 self.assertIsNone(self.link.profile)
         self.assertFalse(any(c[:3] == ['nmcli', 'connection', 'add'] for c in self.commands))
-        self.assertFalse(any('set' in c or 'add' in c for c in self.commands))
+        self.assertFalse(any(' set ' in ' '.join(c) or ' add ' in ' '.join(c) for c in self.commands))
 
     def test_missing_link_is_created_then_prior_connection_restored(self):
         self.addresses = []
         self.device_address = ''
         self.port = '14: usblan0: <BROADCAST> state DOWN'
         with patch.object(self.link, 'run', side_effect=self.run_command), \
-             patch('zxic_qmi.usb_link.uuid.uuid4', return_value='new-profile'), \
-             patch('zxic_qmi.usb_link.subprocess.run') as cleanup:
+             patch.object(self.link, 'device_run', side_effect=self.device_command), \
+             patch('zxic_qmi.usb_link.uuid.uuid4', return_value='new-profile'):
             with self.link:
                 self.assertEqual(self.link.profile, 'new-profile')
             self.assertIn(['nmcli', 'connection', 'up', 'uuid', 'old-profile', 'ifname', 'usb0'], self.commands)
-        calls = [c.args[0] for c in cleanup.call_args_list]
-        self.assertIn(['adb', '-s', 'serial', 'shell', 'ip', 'link', 'set', 'usblan0', 'nomaster'], calls)
-        self.assertIn(['adb', '-s', 'serial', 'shell', 'ip', 'addr', 'del', '192.168.0.1/24', 'dev', 'br0'], calls)
+        calls = [' '.join(c) for c in self.commands]
+        self.assertTrue(any('ip link set usblan0 nomaster' in c for c in calls))
+        self.assertTrue(any('ip addr del 192.168.0.1/24 dev br0' in c for c in calls))
         self.assertTrue(any(c[:3] == ['nmcli', 'connection', 'add'] and 'save' in c and 'no' in c for c in self.commands))
 
     def test_never_restores_old_connection_over_a_new_user_connection(self):
         self.addresses = []
         self.current = 'user-profile'
         with patch.object(self.link, 'run', side_effect=self.run_command), \
+             patch.object(self.link, 'device_run', side_effect=self.device_command), \
              patch('zxic_qmi.usb_link.uuid.uuid4', return_value='new-profile'):
             with self.link:
                 pass
@@ -76,11 +80,12 @@ class USBLinkTest(unittest.TestCase):
 
     def test_other_bridge_is_not_modified(self):
         self.port = '14: usblan0: <UP> master other0 state UP'
-        with patch.object(self.link, 'run', side_effect=self.run_command):
+        with patch.object(self.link, 'run', side_effect=self.run_command), \
+             patch.object(self.link, 'device_run', side_effect=self.device_command):
             with self.assertRaisesRegex(RuntimeError, 'another bridge'):
                 with self.link:
                     pass
-        self.assertFalse(any('set' in c for c in self.commands))
+        self.assertFalse(any(' set ' in ' '.join(c) for c in self.commands))
 
     def test_overlapping_other_route_prevents_changes(self):
         self.addresses = []
@@ -88,11 +93,13 @@ class USBLinkTest(unittest.TestCase):
             if args[:4] == ['ip', '-j', '-4', 'route']:
                 return '[{"dst":"192.168.0.0/24","dev":"eth0"}]'
             return self.run_command(args)
-        with patch.object(self.link, 'run', side_effect=command):
+        with patch.object(self.link, 'run', side_effect=command), \
+             patch.object(self.link, 'device_run', side_effect=self.device_command):
             with self.assertRaisesRegex(RuntimeError, 'conflicts'):
                 with self.link:
                     pass
-        self.assertFalse(any('set' in c or 'add' in c for c in self.commands))
+        self.assertFalse(any(' set ' in ' '.join(c) or ' add ' in ' '.join(c) for c in self.commands))
+
 
 
 if __name__ == '__main__':
