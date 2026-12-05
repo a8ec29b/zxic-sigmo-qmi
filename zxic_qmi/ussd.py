@@ -127,6 +127,9 @@ class VoiceUSSD:
             try:
                 status, text, dcs = parse_notification(line)
                 if status in (0, 1):
+                    if self.uncertain:
+                        logging.warning('discarding USSD notification after an uncertain request')
+                        continue
                     if text is None or dcs != 15 or not all(c in _COMMON for c in text):
                         raise ValueError(f'unverified CUSD response encoding (status={status}, dcs={dcs}, length={len(text) if text is not None else None})')
                     data = text.encode('ascii')

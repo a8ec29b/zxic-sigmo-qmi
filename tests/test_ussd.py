@@ -96,6 +96,21 @@ class VoiceUSSDTest(unittest.TestCase):
         self.assertEqual(len(frames), 1)
         self.assertNotEqual(self.values(frames[0])[2], b'\0\0\0\0')
 
+    def test_late_notification_after_timeout_does_not_resume_session(self):
+        self.voice.request(self.req(3, {0x16: b'\1'}))
+        req = self.req(0x3a, {1: b'\1\5*123#'})
+        self.voice.request(req)
+        self.now = 25
+        self.voice.poll()
+        self.voice.notifications.put('+CUSD: 1,"Late menu",15')
+        self.assertEqual(self.voice.poll(), [])
+        self.assertTrue(self.voice.uncertain)
+        self.assertFalse(self.voice.waiting)
+        with self.assertRaises(RuntimeError):
+            self.voice.request(req)
+        self.voice.request(self.req(0x3c))
+        self.voice.request(req)
+
     def test_cancel_discards_queued_response_before_new_session(self):
         self.voice.request(self.req(3, {0x16: b'\1'}))
         self.voice.request(self.req(0x3a, {1: b'\1\5*123#'}))
