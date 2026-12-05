@@ -231,6 +231,26 @@ class DirectPDPTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'already recorded'):
                 self.activator.acquire_data('cmhk', family=4)
 
+    def test_activation_timeout_keeps_persistent_record(self):
+        original = self.at.at
+        def timeout(command, timeout=None):
+            if command == 'AT+CGSN':
+                return '+CGSN: 123456789012345\r\nOK'
+            if command == 'AT+CGACT=1,3':
+                raise RuntimeError('device command failed: +ZLTENOCELL')
+            return original(command, timeout)
+        self.at.at = timeout
+        with tempfile.TemporaryDirectory() as directory:
+            path = directory + '/profiles.sqlite3'
+            first = DirectPDPActivator(self.at, 'serial', {'3': 'wan3'}, profile_db=path)
+            with patch.object(first, 'device', side_effect=self.device):
+                with self.assertRaisesRegex(RuntimeError, 'ZLTENOCELL'):
+                    first.acquire_data('cmhk', family=4)
+            restarted = DirectPDPActivator(self.at, 'serial', {'3': 'wan3'}, profile_db=path)
+            self.assertEqual(restarted.pending_profiles(), {3})
+            with self.assertRaisesRegex(RuntimeError, 'ownership already recorded'):
+                restarted.acquire_data('cmhk', family=4)
+
     def test_rejects_unmapped_or_unsupported_requests(self):
         with self.assertRaises(RuntimeError):
             self.activator.acquire_data('cmhk', family=6)
