@@ -633,7 +633,7 @@ class UIM:
         if not aid or len(aid) > 32:
             raise Malformed()
         response = self._exchange(0, b'\x00\x70\x00\x00\x01')
-        if response[-2:] != b'\x90\x00' or len(response) != 3:
+        if _file_status(response[-2:]) != b'\x90\x00' or len(response) != 3:
             raise RuntimeError(f'MANAGE CHANNEL failed: {response.hex().upper()}, tracked={sorted(self.channels)}')
         channel = response[0]
         if not 1 <= channel <= 3:
@@ -651,7 +651,7 @@ class UIM:
                 selected = self._exchange(channel, command[:3] + b'\x04' + command[4:])
             if selected[-2:] == b'\x6a\x82':
                 raise Unsupported()
-            if selected[-2:] != b'\x90\x00' and selected[-2] not in (0x61, 0x9F):
+            if _file_status(selected[-2:]) != b'\x90\x00' and selected[-2] not in (0x61, 0x9F):
                 raise RuntimeError('SELECT application failed')
         except (RuntimeError, Unsupported):
             self.close({0x11: bytes([channel])})
@@ -666,7 +666,7 @@ class UIM:
             raise Malformed()
         try:
             response = self._exchange(0, bytes([0, 0x70, 0x80, channel]))
-            if response[-2:] != b'\x90\x00':
+            if _file_status(response[-2:]) != b'\x90\x00':
                 raise RuntimeError('MANAGE CHANNEL close failed')
         except RuntimeError:
             self.uncertain_closes.add(channel)
@@ -850,7 +850,7 @@ class UIM:
                 command = bytes([0, 0xC0, 0, 0, response[-1]])
                 response = self.send({0x10: bytes([channel]), 0x02: struct.pack('<H', len(command)) + command})[0][1][2:]
                 data += response[:-2]
-            if response[-2:] != b'\x90\x00':
+            if _file_status(response[-2:]) != b'\x90\x00':
                 return [(0x10, response[-2:])]
             return [(0x11, struct.pack('<H', len(data)) + data)]
         finally:

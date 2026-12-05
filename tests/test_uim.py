@@ -520,6 +520,28 @@ class UIMTest(unittest.TestCase):
         self.assertEqual(decode_response(closed)[2][2], b'\0\0\0\0')
         self.assertEqual(at.commands[-1], 'AT+ZSIM=8,00708001,0')
 
+    def test_channel_lifecycle_with_pending_proactive_command(self):
+        class PendingAT(FakeAT):
+            def at(self, command):
+                self.commands.append(command)
+                apdu = bytes.fromhex(command.split(',')[1])
+                result = '01913A' if apdu == bytes.fromhex('0070000001') else '913A'
+                return f'+ZSIM: {len(result)},"{result}",0\r\nOK\r\n'
+
+        at = PendingAT()
+        uim = UIM(at)
+        for _ in range(4):
+            opened = translate(request(0x42, [(1, b'\x01'), (0x10, b'\x02\xa0\x00')]), uim)
+            self.assertEqual(decode_response(opened)[2][0x10], b'\x01')
+            self.assertEqual(uim.channels, {1})
+            self.assertEqual(uim.channel_clients, {1: 7})
+            closed = translate(request(0x3F, [(1, b'\x01'), (0x11, b'\x01')]), uim)
+            self.assertEqual(decode_response(closed)[2][2], b'\0\0\0\0')
+            self.assertFalse(uim.channels)
+            self.assertFalse(uim.channel_clients)
+        self.assertEqual(at.commands.count('AT+ZSIM=8,00708001,0'), 4)
+        uim.shutdown()
+
     def test_vendor_apdu_manages_channel_and_preserves_missing_status(self):
         class ManagedAT(FakeAT):
             def at(self, command):
@@ -970,7 +992,7 @@ class AuthenticateTest(unittest.TestCase):
                     self.commands.append(command)
                     if command.startswith('AT+ZSIM=80,0188'):
                         return '\r\n+ZSIM: 4,"6104",0\r\n\r\nOK\r\n'
-                    return '\r\n+ZSIM: 12,"DC00AABB9000",0\r\n\r\nOK\r\n'
+                    return '\r\n+ZSIM: 12,"DC00AABB913A",0\r\n\r\nOK\r\n'
                 return super().at(command)
         at = AuthAT()
         auth = b'\x03\x22\x00\x10' + bytes(range(16)) + b'\x10' + bytes(range(16))
