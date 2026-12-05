@@ -9,6 +9,23 @@ from zxic_qmi.usb_at import ATCommandError, USBAT
 
 
 class ATWriteTest(unittest.TestCase):
+    def test_interruption_during_write_or_read_leaves_command_pending(self):
+        def full_write(_handle, _port, _wire, length, count, _timeout):
+            ctypes.cast(count, ctypes.POINTER(ctypes.c_int))[0] = length
+            return 0
+
+        for stage in ('write', 'read'):
+            with self.subTest(stage=stage):
+                at = object.__new__(USBAT)
+                at.handle, at.port, at.awaiting_terminal = None, 4, False
+                with patch('zxic_qmi.usb_at.usb.libusb_bulk_transfer') as transfer, \
+                        patch.object(at, 'read') as read:
+                    transfer.side_effect = SystemExit('interrupted') if stage == 'write' else full_write
+                    read.side_effect = SystemExit('interrupted')
+                    with self.assertRaises(SystemExit):
+                        at._at('AT+CFUN=0')
+                    self.assertTrue(at.awaiting_terminal)
+
     def test_short_write_fails_without_reading_or_retrying(self):
         at = object.__new__(USBAT)
         at.handle, at.port, at.awaiting_terminal = None, 4, False

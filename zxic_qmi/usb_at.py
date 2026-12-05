@@ -142,19 +142,19 @@ class USBAT:
     def _at(self,command,timeout=10):
         if self.awaiting_terminal: raise RuntimeError('上一条 AT 命令尚未收到结束响应')
         wire=c.create_string_buffer((command+'\r').encode()); n=c.c_int()
+        self.awaiting_terminal=True
         rc=usb.libusb_bulk_transfer(self.handle,self.port,wire,len(wire)-1,c.byref(n),2000)
         if rc or n.value != len(wire)-1:
-            self.awaiting_terminal=True
             raise RuntimeError(f'USB 写入失败：{rc}，已写入 {n.value}/{len(wire)-1} 字节')
         out=b''; deadline=time.monotonic()+timeout
         while time.monotonic()<deadline:
             out+=self.read(500)
             if AT_END.search(out): break
         text=out.decode('ascii','replace')
+        if AT_END.search(out): self.awaiting_terminal=False
         if re.search(r'(?:^|\r?\n)(?:ERROR|\+(?:CME|CMS) ERROR(?::[^\r\n]*)?)\r?\n', text):
             raise ATCommandError('设备命令失败：'+text.strip())
         if not re.search(r'(?:^|\r?\n)OK\r?\n', text):
-            self.awaiting_terminal=True
             raise RuntimeError('设备命令失败：'+text.strip())
         return text
     def _at_pdu(self, command, pdu):
