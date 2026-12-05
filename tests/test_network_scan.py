@@ -1,4 +1,5 @@
 import struct
+import threading
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -442,6 +443,44 @@ class NetworkScanTest(unittest.TestCase):
                 self.assertEqual(operation.poll(), [])
             self.assertIsNone(operation.request)
             operation.start(req)
+
+    def test_bridge_shutdown_waits_for_network_worker(self):
+        req = Request(3, 1, 9, 0x21, {})
+        with patch('zxic_qmi.network_scan.pathlib.Path.read_text', return_value='0581'), \
+                patch('zxic_qmi.network_scan.subprocess.Popen') as launch:
+            process = launch.return_value
+            operation = NetworkScan('3-4')
+            operation.start(req)
+            operation.cancel()
+            process.terminate.assert_not_called()
+            process.communicate.assert_called_once()
+            self.assertIsNone(operation.request)
+            self.assertIsNone(operation.process)
+
+    def test_shutdown_keeps_worker_until_operation_finishes(self):
+        started, finish = threading.Event(), threading.Event()
+        process = MagicMock()
+        def wait_for_process():
+            started.set()
+            if not finish.wait(2):
+                raise AssertionError('test did not release worker')
+            return b'', b''
+        process.communicate.side_effect = wait_for_process
+        operation = NetworkScan('3-4')
+        operation.process = process
+        operation.request = Request(3, 1, 9, 0x21, {})
+        thread = threading.Thread(target=operation.cancel)
+        thread.start()
+        try:
+            self.assertTrue(started.wait(1))
+            self.assertTrue(thread.is_alive())
+            self.assertIs(operation.process, process)
+            process.terminate.assert_not_called()
+        finally:
+            finish.set()
+            thread.join(2)
+        self.assertFalse(thread.is_alive())
+        self.assertIsNone(operation.process)
 
     def test_timeout_waits_for_terminal_before_closing_at_interface(self):
         class AT:
