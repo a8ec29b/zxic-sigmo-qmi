@@ -74,6 +74,16 @@ class WDSTest(unittest.TestCase):
         self.assertEqual(set(snapshot), {128})
         self.assertEqual(snapshot[128], (first, second))
 
+    def test_direct_profile_name_change_emits_modified_event(self):
+        control = Mock()
+        control.profile_names.side_effect = [{1: 'old'}, {1: 'new'}, {1: 'new'}]
+        wds = WDS(AT(), direct_profiles=control)
+        wds.request(1, 0xA7, {0x10: b'\x01\x00\x01'})
+        wds.request(1, 0x03, {0x19: b'\x01'})
+        self.assertEqual(wds.poll_events(0)[0][13:], bytes.fromhex('100300000103'))
+        self.assertEqual(wds.poll_events(10), [])
+        self.assertEqual(control.profile_names.call_count, 3)
+
     def test_profile_change_subscription_reports_filtered_changes(self):
         wds = WDS(AT())
         snapshots = [{1: 'old', 2: 'unchanged'}, {1: 'new', 3: 'created'},

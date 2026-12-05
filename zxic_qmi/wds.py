@@ -39,7 +39,8 @@ class WDS:
 
     def profile_snapshot(self):
         definitions, vendor = self.profiles()
-        snapshot = {item.cid: item for item in definitions}
+        names = self.direct_profiles.profile_names(definitions) if self.direct_profiles is not None else {}
+        snapshot = {item.cid: (item, names.get(item.cid, '')) for item in definitions}
         snapshot.update({index: (item, vendor.get(index + 1) if item.family == 4 and
                                 vendor_families(item, vendor) == {4, 6} else None)
                          for index, item in vendor.items()

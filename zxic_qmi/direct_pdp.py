@@ -52,13 +52,17 @@ class DirectPDPActivator(IMSActivator):
         except sqlite3.Error as error:
             raise RuntimeError('direct profile metadata storage failed') from error
 
-    def profile_name(self, definition):
-        if self.profile_db is None:
-            return ''
+    def profile_names(self, definitions):
+        if self.profile_db is None or not definitions:
+            return {}
         with self._profile_store() as (db, imei):
-            row = db.execute('SELECT name FROM names WHERE imei=? AND cid=? AND apn=? AND pdp_type=?',
-                             (imei, definition.cid, definition.apn, definition.pdp_type)).fetchone()
-            return row[0] if row else ''
+            rows = db.execute('SELECT cid, apn, pdp_type, name FROM names WHERE imei=?',
+                              (imei,)).fetchall()
+        names = {(cid, apn, pdp_type): name for cid, apn, pdp_type, name in rows}
+        return {item.cid: names.get((item.cid, item.apn, item.pdp_type), '') for item in definitions}
+
+    def profile_name(self, definition):
+        return self.profile_names([definition]).get(definition.cid, '')
 
     def device(self, *args):
         return subprocess.run(['adb', '-s', self.serial, 'shell', *args], check=True,
