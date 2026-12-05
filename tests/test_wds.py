@@ -82,6 +82,19 @@ class WDSTest(unittest.TestCase):
         with self.assertRaises(Unsupported):
             wds.request(1, 0x28, {1: b'\0\x03', 0x1d: b'\x01'})
 
+    def test_direct_profile_update_requires_complete_credentials(self):
+        control = Mock()
+        wds = WDS(AT(), direct_profiles=control)
+        wds.request(1, 0x28, {1: b'\0\x03', 0x1d: b'\x01', 0x1b: b'user', 0x1c: b'secret'})
+        control.update_profile.assert_called_once_with(3, None, None, None,
+                                                       authentication=(1, 'user', 'secret'))
+        for fields in ({0x1b: b'user'}, {0x1d: b'\x01', 0x1b: b'user'},
+                       {0x1d: b'\0', 0x1c: b'secret'}):
+            with self.subTest(fields=fields), self.assertRaises(Unsupported):
+                wds.request(1, 0x28, {1: b'\0\x03'} | fields)
+        wds.request(1, 0x28, {1: b'\0\x03', 0x1d: b'\0'})
+        control.update_profile.assert_called_with(3, None, None, None, authentication=(0, '', ''))
+
     def test_profile_snapshot_matches_visible_dual_stack_profiles(self):
         first = VendorAPN(0, 4, 'example', 'internet', 'none', '', 'IPv4v6')
         second = VendorAPN(0, 6, 'example', 'internet', 'none', '', 'IPv4v6')

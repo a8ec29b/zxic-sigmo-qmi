@@ -558,10 +558,10 @@ class WDS:
                                                authentication, username, password, pdp_type)
             return [(1, bytes((0, 128 + 2 * index + (pdp_type == 'IPv6'))))]
         if message == 0x28 and self.direct_profiles is not None:
-            if set(tlvs) - {1, 0x10, 0x11, 0x14} or not ({0x10, 0x11, 0x14} & set(tlvs)):
+            if set(tlvs) - {1, 0x10, 0x11, 0x14, 0x1b, 0x1c, 0x1d} or not (set(tlvs) - {1}):
                 raise Unsupported()
             profile = tlvs[1]
-            if len(profile) != 2 or (0x11 in tlvs and len(tlvs[0x11]) != 1):
+            if len(profile) != 2 or any(len(tlvs[tag]) != 1 for tag in (0x11, 0x1d) if tag in tlvs):
                 raise Malformed()
             if profile[0] != 0:
                 raise Unsupported()
@@ -571,7 +571,22 @@ class WDS:
                 raise Unsupported()
             apn = tlvs[0x14].decode('ascii') if 0x14 in tlvs else None
             name = tlvs[0x10].decode('utf-8') if 0x10 in tlvs else None
-            self.direct_profiles.update_profile(profile[1], apn, pdp_type, name)
+            authentication = None
+            if {0x1b, 0x1c, 0x1d} & set(tlvs):
+                if 0x1d not in tlvs or tlvs[0x1d][0] not in (0, 1, 2, 3):
+                    raise Unsupported()
+                mode = tlvs[0x1d][0]
+                if mode and not {0x1b, 0x1c} <= set(tlvs):
+                    raise Unsupported()
+                username = tlvs.get(0x1b, b'').decode('ascii')
+                password = tlvs.get(0x1c, b'').decode('ascii')
+                if not mode and (username or password):
+                    raise Unsupported()
+                authentication = (mode, username, password)
+            if authentication is not None:
+                self.direct_profiles.update_profile(profile[1], apn, pdp_type, name, authentication=authentication)
+            else:
+                self.direct_profiles.update_profile(profile[1], apn, pdp_type, name)
             return []
         if message == 0x28 and self.vendor_control is not None:
             if set(tlvs) - {1, 0x10, 0x11, 0x14, 0x1b, 0x1c, 0x1d}:

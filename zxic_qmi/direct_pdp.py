@@ -213,7 +213,7 @@ class DirectPDPActivator(IMSActivator):
                 db.execute('DELETE FROM names WHERE imei=? AND cid=?', (imei, cid))
         self._finish_profile_change(cid)
 
-    def update_profile(self, cid, apn=None, pdp_type=None, name=None):
+    def update_profile(self, cid, apn=None, pdp_type=None, name=None, authentication=None):
         if cid not in self.interfaces or cid in self.pending_profiles() or cid in self.created:
             raise RuntimeError('PDP profile is not available for modification')
         if context_activity(self.at.at('AT+CGACT?')).get(cid) is not False:
@@ -239,25 +239,43 @@ class DirectPDPActivator(IMSActivator):
             raise ValueError('unsupported PDP type')
         if name is not None and len(name.encode('utf-8')) > 255:
             raise ValueError('profile name is too long')
+        if authentication is not None:
+            self._validate_authentication(authentication, allow_none=True)
+            if self.profile_db is None:
+                raise RuntimeError('PDP authentication requires persistent operation tracking')
+            self._authentication()
         if name is not None:
             with self._profile_store():
                 pass
-        if name is not None and apn == row[2] and pdp_type == row[1].upper():
+        definition_changed = apn != row[2] or pdp_type != row[1].upper()
+        if authentication is None and name is not None and not definition_changed:
             with self._profile_store() as (db, imei):
                 db.execute('INSERT OR REPLACE INTO names VALUES (?,?,?,?,?)',
                            (imei, cid, apn, pdp_type, name))
             return
         parameters = ','.join(value.strip() for value in row[4:])
         self._begin_profile_change(cid, 'modify')
-        self.at.at(f'AT+CGDCONT={cid},"{pdp_type}","{apn}",,{parameters}')
-        response = self.at.at('AT+CGDCONT?')
-        rows = [next(csv.reader([line.split(':', 1)[1].strip()], skipinitialspace=True, strict=True))
-                for line in response.splitlines() if line.strip().startswith('+CGDCONT:')]
-        matches = [item for item in rows if item and item[0].strip() == str(cid)]
-        if (len(matches) != 1 or len(matches[0]) != 10 or
-                (matches[0][1].upper(), matches[0][2]) != (pdp_type, apn) or
-                [v.strip() for v in matches[0][4:]] != [v.strip() for v in row[4:]]):
-            raise RuntimeError('PDP profile modification was not confirmed')
+        if definition_changed:
+            self.at.at(f'AT+CGDCONT={cid},"{pdp_type}","{apn}",,{parameters}')
+            response = self.at.at('AT+CGDCONT?')
+            rows = [next(csv.reader([line.split(':', 1)[1].strip()], skipinitialspace=True, strict=True))
+                    for line in response.splitlines() if line.strip().startswith('+CGDCONT:')]
+            matches = [item for item in rows if item and item[0].strip() == str(cid)]
+            if (len(matches) != 1 or len(matches[0]) != 10 or
+                    (matches[0][1].upper(), matches[0][2]) != (pdp_type, apn) or
+                    [v.strip() for v in matches[0][4:]] != [v.strip() for v in row[4:]]):
+                raise RuntimeError('PDP profile modification was not confirmed')
+        if authentication is not None:
+            mode, username, password = authentication
+            command = (f'AT+ZGPCOAUTH={cid},"{username}","{password}",{mode}' if mode
+                       else f'AT+ZGPCOAUTH={cid}')
+            try:
+                self.at.at(command)
+            except Exception:
+                raise RuntimeError('PDP authentication setting failed or is unconfirmed') from None
+            actual = self._authentication().get(cid)
+            if actual != ((mode, username) if mode else None):
+                raise RuntimeError('PDP authentication setting was not confirmed')
         if name is not None or original_name:
             with self._profile_store() as (db, imei):
                 db.execute('INSERT OR REPLACE INTO names VALUES (?,?,?,?,?)',
@@ -285,9 +303,10 @@ class DirectPDPActivator(IMSActivator):
             return None
 
     @staticmethod
-    def _validate_authentication(authentication):
+    def _validate_authentication(authentication, allow_none=False):
         mode, username, password = authentication
-        if (mode not in (1, 2, 3) or any(len(value) > 64 or
+        if (mode not in ((0, 1, 2, 3) if allow_none else (1, 2, 3)) or
+                (mode == 0 and (username or password)) or any(len(value) > 64 or
                 any(ord(ch) < 32 or ord(ch) > 126 or ch in '\\"' for ch in value)
                 for value in (username, password))):
             raise ValueError('unsupported PDP authentication')

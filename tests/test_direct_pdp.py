@@ -680,6 +680,50 @@ class DirectPDPTest(unittest.TestCase):
                 restarted.acquire_data('cmhk', family=4)
             self.assertEqual(sum(command.startswith('AT+CGDCONT=3,') for command in at.commands), 1)
 
+    def test_update_authentication_tracks_uncertain_write(self):
+        class ProfileAT:
+            def __init__(self, fail):
+                self.fail = fail
+                self.auth = None
+
+            def at(self, command):
+                if command == 'AT+CGSN':
+                    return '+CGSN: 123456789012345\r\nOK'
+                if command == 'AT+CGACT?':
+                    return '+CGACT: 3,0\r\nOK'
+                if command == 'AT+CGDCONT?':
+                    return '+CGDCONT: 3,"IPV4V6","cmhk","0.0.0.0",0,0,0,0,0,0\r\nOK'
+                if command == 'AT+ZGPCOAUTH?':
+                    return ('+ZGPCOAUTH: 3,"user",1\r\n' if self.auth else '') + 'OK'
+                if command == 'AT+ZGPCOAUTH=3,"user","secret",1':
+                    self.auth = True
+                    if self.fail:
+                        raise RuntimeError(command)
+                    return 'OK'
+                if command == 'AT+ZGPCOAUTH=3':
+                    self.auth = False
+                    return 'OK'
+                raise AssertionError(command)
+
+        for fail in (False, True):
+            with self.subTest(fail=fail), tempfile.TemporaryDirectory() as directory:
+                path = directory + '/profiles.sqlite3'
+                at = ProfileAT(fail)
+                activator = DirectPDPActivator(at, 'serial', {'3': 'wan3'}, profile_db=path)
+                if fail:
+                    with self.assertRaises(RuntimeError) as error:
+                        activator.update_profile(3, authentication=(1, 'user', 'secret'))
+                    self.assertNotIn('secret', str(error.exception))
+                else:
+                    activator.update_profile(3, authentication=(1, 'user', 'secret'))
+                    self.assertTrue(at.auth)
+                    activator.update_profile(3, authentication=(0, '', ''))
+                    self.assertFalse(at.auth)
+                restarted = DirectPDPActivator(at, 'serial', {'3': 'wan3'}, profile_db=path)
+                self.assertEqual(restarted.pending_profiles(), {3} if fail else set())
+                with open(path, 'rb') as file:
+                    self.assertNotIn(b'secret', file.read())
+
     def test_create_authenticated_profile_and_track_failed_write(self):
         class ProfileAT:
             def __init__(self, fail=False):
