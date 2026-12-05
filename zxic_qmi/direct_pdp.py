@@ -265,19 +265,22 @@ class DirectPDPActivator(IMSActivator):
             if not re.fullmatch(r'[A-Za-z0-9.-]{1,100}', apn):
                 raise ValueError('invalid data APN')
             unused = set(self.interfaces) - {item.cid for item in existing} - self.pending_profiles() - self.created.keys()
-            if unused:
-                target = min(unused)
-                create = True
+            create = bool(unused)
         if not create and len(definitions) != 1:
             raise RuntimeError('cannot identify one mapped predefined PDP')
         if not create:
             target = definitions[0].cid
-        interface = self.interfaces[target]
-        if target in self.pending_profiles() or target in self.created:
-            raise RuntimeError('PDP activation outcome or ownership already recorded')
         activities = context_activity(self.at.at('AT+CGACT?'))
         if not activities:
             raise RuntimeError('PDP activity is unknown')
+        if create:
+            unused = {candidate for candidate in unused if activities.get(candidate) is not True}
+            if not unused:
+                raise RuntimeError('no inactive mapped PDP profile is available')
+            target = min(unused)
+        interface = self.interfaces[target]
+        if target in self.pending_profiles() or target in self.created:
+            raise RuntimeError('PDP activation outcome or ownership already recorded')
         activity = activities.get(target)
         if (not create and activity is not False) or (create and activity is True):
             raise RuntimeError('mapped PDP is not confirmed inactive')

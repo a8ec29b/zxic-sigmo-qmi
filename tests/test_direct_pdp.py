@@ -540,6 +540,32 @@ class DirectPDPTest(unittest.TestCase):
                 activator.acquire_data('cmhk', family=4)
         self.assertEqual(sum(command.startswith('AT+CGDCONT=3,') for command in at.commands), 1)
 
+    def test_create_skips_active_undefined_cid(self):
+        class ProfileAT(AT):
+            def at(self, command, timeout=None):
+                self.commands.append(command)
+                if command == 'AT+CGDCONT?':
+                    return '+CGDCONT: 1,"IPV4V6","web"\r\nOK\r\n'
+                if command == 'AT+CGACT?':
+                    return '+CGACT: 3,1\r\n+CGACT: 4,0\r\nOK\r\n'
+                if command.startswith('AT+CGDCONT=4,'):
+                    raise RuntimeError('stop after selection')
+                raise AssertionError(command)
+
+        at = ProfileAT()
+        activator = DirectPDPActivator(at, 'serial', {'3': 'wan3', '4': 'wan4'}, create_profiles=True)
+
+        def device(*args):
+            if args == ('ip', '-o', 'link', 'show', 'wan4'):
+                return '8: wan4: <BROADCAST,MULTICAST> state DOWN'
+            return ''
+
+        with patch.object(activator, 'device', side_effect=device):
+            with self.assertRaisesRegex(RuntimeError, 'stop after selection'):
+                activator.acquire_data('cmhk', family=4)
+        self.assertIn('AT+CGDCONT=4,"IPV4V6","cmhk",,0,0,0,0,0,0', at.commands)
+        self.assertFalse(any(command.startswith('AT+CGDCONT=3,') for command in at.commands))
+
     def test_profile_write_uncertainty_survives_new_activator(self):
         class UnknownProfileAT(AT):
             def at(self, command, timeout=None):
