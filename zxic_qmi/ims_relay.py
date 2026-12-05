@@ -60,7 +60,7 @@ class RelayResources:
 
 
 class IMSRelay:
-    def __init__(self, at, serial, host, peer, port, data='/dev/zxic-ip-bridge', router_pool=None, resources=None, activator=None, shared_ipv4=None):
+    def __init__(self, at, serial, host, peer, port, data='/dev/zxic-ip-bridge', router_pool=None, resources=None, activator=None, shared_ipv4=None, recover_link=None):
         self.at = at
         self.adb = ['adb', '-s', serial]
         self.serial = serial
@@ -70,6 +70,7 @@ class IMSRelay:
         self.router_pool = router_pool or QmapRouterPool(data)
         self.resources = resources or RelayResources(port)
         self.activator = activator
+        self.recover_link = recover_link
         self.shared_network = ipaddress.IPv4Network(shared_ipv4) if shared_ipv4 else None
         if self.shared_network and self.shared_network.prefixlen != 30:
             raise ValueError('shared IPv4 network must be a /30')
@@ -306,9 +307,17 @@ class IMSRelay:
 
     def _pump(self):
         try:
+            next_recovery = 0
             while not self.stop_event.is_set():
                 if self.remote.poll() is not None:
                     raise RuntimeError('device IMS relay exited')
+                now = time.monotonic()
+                if self.recover_link and now - self.heartbeat.last_ack >= 4 and now >= next_recovery:
+                    next_recovery = now + 3
+                    try:
+                        self.recover_link()
+                    except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as error:
+                        logging.warning('cannot repair USB relay link: %s', error)
                 self.stop_event.wait(min(self.heartbeat.timeout(), 0.2))
         except (OSError, TimeoutError, RuntimeError) as error:
             self.error = error

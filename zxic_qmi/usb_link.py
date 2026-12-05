@@ -4,6 +4,7 @@ import json
 import logging
 import re
 import subprocess
+import threading
 import uuid
 from pathlib import Path
 
@@ -28,6 +29,7 @@ class USBLink:
         self.port_was_down = False
         self.bridge_was_down = False
         self.initialized = False
+        self.lock = threading.RLock()
         self.adb = ['adb', '-s', serial, 'shell']
 
     def run(self, command):
@@ -45,6 +47,10 @@ class USBLink:
         return self
 
     def setup(self):
+        with self.lock:
+            self._setup()
+
+    def _setup(self):
         interfaces = list((self.sysfs / f'{self.device}:1.{self.number}' / 'net').iterdir())
         if len(interfaces) != 1:
             raise RuntimeError('USB interface does not identify exactly one network device')
@@ -108,6 +114,10 @@ class USBLink:
         self.initialized = True
 
     def close(self):
+        with self.lock:
+            self._close()
+
+    def _close(self):
         if self.profile:
             current = None
             try:

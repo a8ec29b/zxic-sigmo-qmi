@@ -1,6 +1,7 @@
 import ipaddress
 import io
 import subprocess
+import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -58,6 +59,23 @@ class IMSRelayTests(unittest.TestCase):
         relay.thread.is_alive.return_value = False
         with self.assertRaisesRegex(RuntimeError, 'cleanup is unconfirmed'):
             relay.close()
+
+    def test_missing_heartbeat_attempts_link_repair_before_timeout(self):
+        relay = IMSRelay(MagicMock(), 'serial', '192.0.2.1', '192.0.2.2', 1234,
+                         router_pool=MagicMock(), resources=MagicMock())
+        relay.local = ipaddress.IPv6Interface('2001:db8::1/64')
+        relay.remote = MagicMock()
+        relay.remote.poll.return_value = None
+        relay.remote_output = MagicMock()
+        relay.udp = MagicMock()
+        relay.mux, relay.cid, relay.port = 1, 2, 1234
+        relay.heartbeat = MagicMock()
+        relay.heartbeat.last_ack = time.monotonic() - 5
+        relay.heartbeat.timeout.return_value = 1
+        relay.recover_link = MagicMock(side_effect=relay.stop_event.set)
+        relay._pump()
+        relay.recover_link.assert_called_once_with()
+        relay.heartbeat.timeout.assert_called_once_with()
 
     def test_missing_host_address_does_not_activate_pdp(self):
         activator = MagicMock()

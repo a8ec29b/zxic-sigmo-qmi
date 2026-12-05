@@ -115,7 +115,8 @@ def main():
                     link.setup()
                 return IMSRelay(at, serial, config['host'], config['peer'], config['port'],
                                 router_pool=router_pool, resources=relay_resources, activator=activator,
-                                shared_ipv4=config.get('shared_ipv4'))
+                                shared_ipv4=config.get('shared_ipv4'),
+                                recover_link=link.setup if usb_config is not None else None)
         wds = WDS(at, wda, relay_factory, vendor_profiles, vendor_control, activator,
                   direct_profiles=activator if isinstance(activator, DirectPDPActivator) else None)
         control = Control(cat, wms, voice, wds, wda, uim, nas)
