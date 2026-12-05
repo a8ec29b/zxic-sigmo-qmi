@@ -96,6 +96,13 @@ class VoiceUSSDTest(unittest.TestCase):
         self.assertEqual(len(frames), 1)
         self.assertNotEqual(self.values(frames[0])[2], b'\0\0\0\0')
 
+    def test_device_reports_unsupported_request(self):
+        self.voice.request(self.req(0x3a, {1: b'\1\5*123#'}))
+        self.voice.notifications.put('+CUSD: 4')
+        frame, = self.voice.poll()
+        self.assertEqual(self.values(frame)[2], b'\x01\x00\x5e\x00')
+        self.assertFalse(self.voice.uncertain)
+
     def test_late_notification_after_timeout_does_not_resume_session(self):
         self.voice.request(self.req(3, {0x16: b'\1'}))
         req = self.req(0x3a, {1: b'\1\5*123#'})
