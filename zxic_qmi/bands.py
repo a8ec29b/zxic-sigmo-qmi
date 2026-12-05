@@ -95,6 +95,11 @@ def set_selection(at, tlvs):
         raise Unsupported()
     power = int(match.group(1))
     attempted = []
+
+    def finish_pending_command():
+        while getattr(at, 'awaiting_terminal', False) is True:
+            at.read(500)
+
     try:
         if power != 0:
             at.at('AT+CFUN=0')
@@ -104,6 +109,7 @@ def set_selection(at, tlvs):
             if _bytes(at, name, len(targets[name])) != targets[name]:
                 raise RuntimeError(name + ' readback did not match')
     except BaseException:
+        finish_pending_command()
         for name in reversed(attempted):
             try:
                 at.at('AT+' + name + '=' + ','.join(str(value) for value in previous[name]))
@@ -111,6 +117,7 @@ def set_selection(at, tlvs):
                     logging.warning('band rollback readback did not match: %s', name)
             except RuntimeError:
                 logging.exception('cannot restore previous band mask: %s', name)
+                finish_pending_command()
         raise
     finally:
         if power != 0:

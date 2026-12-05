@@ -150,6 +150,76 @@ class BandTest(unittest.TestCase):
         self.assertEqual(at.values, original)
         self.assertEqual(at.commands[-1], 'AT+CFUN=1')
 
+    def test_timed_out_band_write_waits_before_rollback_and_radio_restore(self):
+        class TimedOutAT(BandAT):
+            def __init__(self):
+                super().__init__()
+                self.commands = []
+                self.awaiting_terminal = False
+                self.failed = False
+
+            def at(self, command):
+                if self.awaiting_terminal:
+                    raise AssertionError('command sent before previous terminal response')
+                self.commands.append(command)
+                if command == 'AT+CFUN?':
+                    return '+CFUN: 1\r\nOK'
+                if command.startswith('AT+CFUN='):
+                    return 'OK'
+                if command.startswith(('AT+ZLTEBAND=', 'AT+ZFDDBAND=')):
+                    name, value = command[3:].split('=', 1)
+                    self.values[name] = value
+                    if name == 'ZLTEBAND' and not self.failed:
+                        self.failed = True
+                        self.awaiting_terminal = True
+                        raise RuntimeError('write timed out')
+                    return 'OK'
+                return super().at(command)
+
+            def read(self, timeout):
+                self.commands.append('late terminal')
+                self.awaiting_terminal = False
+
+        at = TimedOutAT()
+        original = at.values.copy()
+        tlvs = {0x12: bytes(8), 0x24: (1 << 2).to_bytes(32, 'little'), 0x17: b'\1'}
+        with self.assertRaisesRegex(RuntimeError, 'write timed out'):
+            set_selection(at, tlvs)
+        self.assertEqual(at.values, original)
+        self.assertLess(at.commands.index('late terminal'),
+                        at.commands.index('AT+ZLTEBAND=' + original['ZLTEBAND']))
+        self.assertEqual(at.commands[-1], 'AT+CFUN=1')
+
+    def test_timed_out_radio_shutdown_waits_before_restoring_radio(self):
+        class TimedOutAT(BandAT):
+            awaiting_terminal = False
+            def __init__(self):
+                super().__init__()
+                self.commands = []
+
+            def at(self, command):
+                if self.awaiting_terminal:
+                    raise AssertionError('command sent before terminal response')
+                self.commands.append(command)
+                if command == 'AT+CFUN?':
+                    return '+CFUN: 1\r\nOK'
+                if command == 'AT+CFUN=0':
+                    self.awaiting_terminal = True
+                    raise RuntimeError('radio shutdown timed out')
+                if command == 'AT+CFUN=1':
+                    return 'OK'
+                return super().at(command)
+
+            def read(self, timeout):
+                self.commands.append('late terminal')
+                self.awaiting_terminal = False
+
+        at = TimedOutAT()
+        tlvs = {0x12: bytes(8), 0x24: (1 << 2).to_bytes(32, 'little'), 0x17: b'\1'}
+        with self.assertRaisesRegex(RuntimeError, 'radio shutdown timed out'):
+            set_selection(at, tlvs)
+        self.assertEqual(at.commands[-3:], ['AT+CFUN=0', 'late terminal', 'AT+CFUN=1'])
+
     def test_qmi_queries_include_band_fields(self):
         at = BandAT()
         at.values['COPS'] = '1'
