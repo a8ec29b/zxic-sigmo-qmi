@@ -1005,6 +1005,22 @@ class WDSTest(unittest.TestCase):
             result = decode_response(translate(request(0xA2, [(0x11, b'\x02')]), None, wds=wds))[2][2]
             self.assertEqual(result, struct.pack('<HH', 1, 94))
 
+    def test_mux_binding_accepts_tethered_client_and_normal_direction(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'aggregation'
+            path.write_text('5')
+            path.with_name('add_mux').write_text('0x02\n')
+            wds = WDS(AT(), WDA(path, 4))
+            wds.request(1, 0xA2, {0x10: struct.pack('<II', 2, 4), 0x11: b'\x02',
+                                   0x12: b'\x00', 0x13: struct.pack('<I', 1)})
+            self.assertEqual(wds.bindings[1], 2)
+            for tag, value, error in ((0x12, b'\x01', Unsupported),
+                                      (0x12, b'\x00\x00', Malformed),
+                                      (0x13, struct.pack('<I', 2), Unsupported),
+                                      (0x13, b'\x01', Malformed)):
+                with self.subTest(tag=tag, value=value), self.assertRaises(error):
+                    wds.request(2, 0xA2, {0x11: b'\x02', tag: value})
+
 
 if __name__ == '__main__':
     unittest.main()

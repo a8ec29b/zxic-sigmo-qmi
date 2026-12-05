@@ -461,10 +461,20 @@ class WDS:
         if message == 0xA2:
             if client in self.sessions:
                 raise Unsupported()
-            if self.wda is None or set(tlvs) - {0x10, 0x11}:
+            if self.wda is None or set(tlvs) - {0x10, 0x11, 0x12, 0x13}:
                 raise Unsupported()
             if 0x10 in tlvs:
                 self.wda.endpoint(tlvs[0x10])
+            if 0x12 in tlvs:
+                if len(tlvs[0x12]) != 1:
+                    raise Malformed()
+                if tlvs[0x12] != b'\x00':
+                    raise Unsupported()
+            if 0x13 in tlvs:
+                if len(tlvs[0x13]) != 4:
+                    raise Malformed()
+                if tlvs[0x13] != struct.pack('<I', 1):
+                    raise Unsupported()
             mux = tlvs[0x11]
             if len(mux) != 1:
                 raise Malformed()
