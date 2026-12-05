@@ -263,7 +263,9 @@ class WDS:
             mux = self.bindings.get(client)
             if mux is None and (self.wda is None or self.wda.mode() != 0):
                 raise Unsupported()
-            if set(tlvs) - {0x14, 0x19, 0x30, 0x31, 0x35}:
+            unsupported_tlvs = set(tlvs) - {0x14, 0x19, 0x30, 0x31, 0x35}
+            if unsupported_tlvs:
+                logging.warning('unsupported WDS start TLVs: %s', sorted(unsupported_tlvs))
                 raise Unsupported()
             preference = tlvs.get(0x19)
             if preference is not None and len(preference) != 1:
