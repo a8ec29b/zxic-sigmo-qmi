@@ -46,3 +46,28 @@ def address_from_prefix(prefix, identifier):
         raise ValueError('expected a global /64 prefix and link-local IPv6 identifier')
     address = ipaddress.IPv6Address(int(prefix.network_address) | (int(identifier) & ((1 << 64) - 1)))
     return ipaddress.IPv6Interface(f'{address}/126')
+
+
+def discover_prefix(serial, interface, identifier):
+    """Send solicitations on an already configured link and validate returned frames."""
+    from pathlib import Path
+    import re
+    import subprocess
+
+    if not re.fullmatch(r'wan[1-9][0-9]*', interface) or not identifier.is_link_local:
+        raise ValueError('expected a mapped WAN and link-local IPv6 identifier')
+    suffix = '-' + interface
+    remote = '/tmp/zxic-ipv6-ra-probe' + suffix
+    adb = ['adb', '-s', serial]
+    deploy = Path(__file__).resolve().parent.parent / 'scripts' / 'deploy-ipv6-ra-probe.sh'
+    try:
+        subprocess.run([str(deploy), serial, suffix], check=True, timeout=30, stdout=subprocess.DEVNULL)
+        result = subprocess.run(adb + ['shell', remote, interface, identifier.packed.hex()], check=True,
+                                capture_output=True, text=True, timeout=15)
+        prefixes = {prefix for line in result.stdout.splitlines()
+                    if (prefix := slaac_prefix(bytes.fromhex(line))) is not None}
+        if len(prefixes) != 1:
+            raise RuntimeError('cannot identify a unique IPv6 router advertisement prefix')
+        return prefixes.pop()
+    finally:
+        subprocess.run(adb + ['shell', 'rm', '-f', remote], check=True, timeout=5)

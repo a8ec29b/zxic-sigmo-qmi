@@ -1,7 +1,9 @@
 import ipaddress
 import unittest
+from unittest.mock import patch
+from types import SimpleNamespace
 
-from zxic_qmi.ipv6_ra import address_from_prefix, slaac_prefix
+from zxic_qmi.ipv6_ra import address_from_prefix, discover_prefix, slaac_prefix
 
 
 FRAME = bytes.fromhex(
@@ -25,6 +27,21 @@ class RouterAdvertisementTests(unittest.TestCase):
         altered = bytearray(FRAME)
         altered[-1] ^= 1
         self.assertIsNone(slaac_prefix(bytes(altered)))
+
+    @patch('subprocess.run')
+    def test_discovery_validates_frame_and_removes_probe(self, run):
+        run.side_effect = [None, SimpleNamespace(stdout=FRAME.hex() + '\n'), None]
+        prefix = discover_prefix('serial', 'wan3', ipaddress.IPv6Address('fe80::1234'))
+        self.assertEqual(prefix, ipaddress.IPv6Network('2409:8934:4c8:104::/64'))
+        self.assertEqual(run.call_args.args[0], ['adb', '-s', 'serial', 'shell', 'rm', '-f',
+                                               '/tmp/zxic-ipv6-ra-probe-wan3'])
+
+    @patch('subprocess.run')
+    def test_discovery_cleans_up_when_no_prefix_arrives(self, run):
+        run.side_effect = [None, SimpleNamespace(stdout=''), None]
+        with self.assertRaisesRegex(RuntimeError, 'unique IPv6'):
+            discover_prefix('serial', 'wan3', ipaddress.IPv6Address('fe80::1234'))
+        self.assertEqual(run.call_count, 3)
 
     def test_rejects_wrong_hop_limit(self):
         altered = bytearray(FRAME)
