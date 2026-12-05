@@ -149,6 +149,33 @@ class VoiceUSSDTest(unittest.TestCase):
         self.assertEqual(self.voice.poll(), [])
         self.assertTrue(self.voice.uncertain)
 
+    def test_only_owner_can_answer_or_cancel_an_interactive_session(self):
+        self.voice.request(self.req(0x3a, {1: b'\1\5*123#'}))
+        self.voice.notifications.put('+CUSD: 1,"Choose",15')
+        self.voice.poll()
+        for request in (self.req(0x3b, {1: b'\1\1' + b'1'}, client=2),
+                        self.req(0x3c, client=2)):
+            with self.subTest(message=request.message), self.assertRaisesRegex(RuntimeError, 'another client'):
+                self.voice.request(request)
+        self.assertEqual(self.at.commands, ['AT+CUSD=1,"*123#",15'])
+        self.voice.release(1)
+        self.assertFalse(self.voice.waiting)
+        self.assertTrue(self.voice.uncertain)
+        self.voice.request(self.req(0x3c, client=2))
+        self.assertFalse(self.voice.uncertain)
+
+    def test_unsolicited_menu_can_be_claimed_by_responding_client(self):
+        self.voice.notifications.put('+CUSD: 1,"Choose",15')
+        self.voice.poll()
+        self.voice.request(self.req(0x3b, {1: b'\1\1' + b'1'}, client=2))
+        self.assertEqual(self.voice.owner, 2)
+        with self.assertRaisesRegex(RuntimeError, 'not ready'):
+            self.voice.request(self.req(0x3a, {1: b'\1\5*123#'}, client=2))
+        self.now = 25
+        self.assertEqual(self.voice.poll(), [])
+        self.assertTrue(self.voice.uncertain)
+        self.assertIsNone(self.voice.owner)
+
 
 class USSDDispatchTest(unittest.TestCase):
     def test_relay_configuration_enables_experimental_ussd(self):

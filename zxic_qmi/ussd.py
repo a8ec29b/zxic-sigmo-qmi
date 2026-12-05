@@ -58,6 +58,7 @@ class VoiceUSSD:
         self.deadline = None
         self.waiting = False
         self.uncertain = False
+        self.owner = None
         self.out = []
 
     @staticmethod
@@ -86,8 +87,13 @@ class VoiceUSSD:
             if set(req.tlvs) != {1}:
                 raise Malformed()
             command = at_request(req.tlvs[1])
-            if self.pending or self.uncertain or (req.message == 0x3a and self.waiting) or (req.message == 0x3b and not self.waiting):
+            if (self.pending or self.uncertain or
+                    (req.message == 0x3a and (self.waiting or self.owner is not None)) or
+                    (req.message == 0x3b and not self.waiting)):
                 raise RuntimeError('USSD session is not ready for this request')
+            if req.message == 0x3b and self.owner is not None and self.owner != req.client:
+                raise RuntimeError('USSD session belongs to another client')
+            self.owner = req.client
             if req.message == 0x3a:
                 self.pending = req
                 self.deadline = self.clock() + 25
@@ -100,11 +106,14 @@ class VoiceUSSD:
                 raise
             self.waiting = False
             if req.message == 0x3b:
+                self.deadline = self.clock() + 25
                 return req.response()
             return None
         if req.message == 0x3c:
             if req.tlvs:
                 raise Malformed()
+            if not self.uncertain and self.owner is not None and self.owner != req.client:
+                raise RuntimeError('USSD session belongs to another client')
             self.at.at('AT+CUSD=2')
             while not self.notifications.empty():
                 self.notifications.get()
@@ -112,14 +121,17 @@ class VoiceUSSD:
                 self.out.append(self.pending.response(error=3))
             self.pending = self.deadline = None
             self.waiting = self.uncertain = False
+            self.owner = None
             return req.response()
         raise Unsupported()
 
     def release(self, client):
         self.clients.discard(client)
-        if self.pending and self.pending.client == client:
+        if self.owner == client:
             self.pending = self.deadline = None
+            self.waiting = False
             self.uncertain = True
+            self.owner = None
 
     def poll(self):
         while not self.notifications.empty():
@@ -145,12 +157,17 @@ class VoiceUSSD:
                         self.event(0x3e, [(1, b'\x01'), (0x10, value)])
                     self.waiting = status == 1
                     self.uncertain = False
+                    self.deadline = None
+                    if not self.waiting:
+                        self.owner = None
                 elif status in (2, 3, 4, 5):
                     logging.warning('USSD session ended with status %d', status)
                     if self.pending:
                         self.out.append(self.pending.response(error=94 if status == 4 else 3))
                         self.pending = self.deadline = None
                     self.waiting = self.uncertain = False
+                    self.deadline = None
+                    self.owner = None
                     self.event(0x3d)
             except (ValueError, csv.Error) as error:
                 logging.warning('cannot process USSD notification: %s', error)
@@ -158,10 +175,18 @@ class VoiceUSSD:
                     self.out.append(self.pending.response(error=94))
                     self.pending = self.deadline = None
                 self.uncertain = True
+                self.deadline = None
+                self.owner = None
         if self.pending and self.clock() >= self.deadline:
             logging.warning('USSD request timed out without a usable notification')
             self.out.append(self.pending.response(error=3))
             self.pending = self.deadline = None
             self.uncertain = True
+            self.owner = None
+        elif self.deadline is not None and self.clock() >= self.deadline:
+            logging.warning('USSD response timed out without a usable notification')
+            self.deadline = None
+            self.uncertain = True
+            self.owner = None
         result, self.out = self.out, []
         return result
