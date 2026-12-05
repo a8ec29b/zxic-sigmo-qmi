@@ -26,16 +26,14 @@ class SupervisorTest(unittest.TestCase):
             path.write_text('{"direct_pdp": {"interfaces": {"3": "wan3"}}}')
             self.assertTrue(module.direct_pdp_configured(path))
 
-    def test_automatic_takeover_waits_for_bridge_and_retries_after_usb_reenumeration(self):
+    def test_automatic_takeover_starts_before_bridge_and_retries_after_usb_reenumeration(self):
         auto = module.AutomaticTakeover('3-4')
         takeover, bridge, log = Mock(), Mock(), StringIO()
         takeover.status.return_value = {'running': False}
         bridge.ready = False
-        identity = {'busnum': '3', 'devnum': '10'}
-        with patch.object(Path, 'read_text', lambda path: identity[path.name]):
-            auto.poll(takeover, bridge, log)
-            takeover.start.assert_not_called()
-            bridge.ready = True
+        identity = {'busnum': '3', 'devnum': '10', 'serial': 'test'}
+        with patch.object(Path, 'read_text', lambda path: identity[path.name]), \
+             patch.object(module.subprocess, 'run', return_value=Mock(returncode=0, stdout='device\n')):
             auto.poll(takeover, bridge, log)
             auto.poll(takeover, bridge, log)
             self.assertEqual(takeover.start.call_count, 1)
@@ -51,8 +49,9 @@ class SupervisorTest(unittest.TestCase):
         auto = module.AutomaticTakeover('3-4', clock=lambda: 100)
         takeover, bridge, log = Mock(), Mock(ready=True), StringIO()
         takeover.status.return_value = {'running': False}
-        identity = {'busnum': '3', 'devnum': '10'}
-        with patch.object(Path, 'read_text', lambda path: identity[path.name]):
+        identity = {'busnum': '3', 'devnum': '10', 'serial': 'test'}
+        with patch.object(Path, 'read_text', lambda path: identity[path.name]), \
+             patch.object(module.subprocess, 'run', return_value=Mock(returncode=0, stdout='device\n')):
             for number in range(10, 14):
                 identity['devnum'] = str(number)
                 auto.poll(takeover, bridge, log)
@@ -64,11 +63,24 @@ class SupervisorTest(unittest.TestCase):
         takeover, bridge, log = Mock(), Mock(ready=True), StringIO()
         takeover.status.return_value = {'running': False}
         takeover.start.side_effect = RuntimeError('configuration unavailable')
-        with patch.object(Path, 'read_text', lambda path: {'busnum': '3', 'devnum': '10'}[path.name]):
+        with patch.object(Path, 'read_text', lambda path: {'busnum': '3', 'devnum': '10', 'serial': 'test'}[path.name]), \
+             patch.object(module.subprocess, 'run', return_value=Mock(returncode=0, stdout='device\n')):
             auto.poll(takeover, bridge, log)
             auto.poll(takeover, bridge, log)
         takeover.start.assert_called_once()
         self.assertIn('configuration unavailable', log.getvalue())
+
+    def test_automatic_takeover_waits_for_adb_after_usb_appears(self):
+        auto = module.AutomaticTakeover('3-4')
+        takeover, bridge, log = Mock(), Mock(), StringIO()
+        takeover.status.return_value = {'running': False}
+        responses = [Mock(returncode=1, stdout=''), Mock(returncode=0, stdout='device\n')]
+        with patch.object(Path, 'read_text', lambda path: {'busnum': '3', 'devnum': '10', 'serial': 'test'}[path.name]), \
+             patch.object(module.subprocess, 'run', side_effect=responses):
+            auto.poll(takeover, bridge, log)
+            takeover.start.assert_not_called()
+            auto.poll(takeover, bridge, log)
+            takeover.start.assert_called_once()
 
     def test_takeover_does_not_stop_vendor_after_owner_exits_during_deployment(self):
         with patch.object(sys, 'argv', ['rpm-takeover.py', 'serial']), \
@@ -115,6 +127,18 @@ class SupervisorTest(unittest.TestCase):
         module.recover_takeover(takeover, supervisor, sigmo, log)
         takeover.stop.assert_called_once()
 
+    def test_lost_required_takeover_stops_bridge_and_waits_for_recovery(self):
+        takeover, supervisor, sigmo, log = Mock(), Mock(), Mock(), StringIO()
+        takeover.ready = True
+        def lost():
+            takeover.ready = False
+            return False
+        takeover.events.side_effect = lost
+        module.recover_takeover(takeover, supervisor, sigmo, log, require_takeover=True)
+        sigmo.begin_recovery.assert_called_once()
+        supervisor.stop.assert_called_once()
+        supervisor.restart.assert_not_called()
+
     def test_takeover_passes_owner_and_event_pipe_to_child(self):
         takeover = module.TakeoverSupervisor('3-4', None)
         self.addCleanup(os.close, takeover.event_read)
@@ -122,7 +146,8 @@ class SupervisorTest(unittest.TestCase):
         child = Mock(pid=45)
         child.poll.return_value = None
         def read_text(path):
-            return '{"direct_pdp": {}}' if path.name == '.experimental-ims-relay.json' else 'serial\n'
+            return ('{"host":"192.168.0.100","peer":"192.168.0.1","port":46001,'
+                    '"direct_pdp":{"interfaces":{"3":"wan3"}}}') if path.name == '.experimental-ims-relay.json' else 'serial\n'
         with patch.object(Path, 'read_text', read_text), \
              patch.object(module.subprocess, 'Popen', return_value=child) as popen:
             takeover.start()
@@ -131,6 +156,16 @@ class SupervisorTest(unittest.TestCase):
         self.assertEqual(popen.call_args.args[0][-1], 'serial')
         self.assertEqual(popen.call_args.kwargs['pass_fds'], (takeover.event_write,))
         self.assertEqual(popen.call_args.kwargs['env']['ZXIC_TAKEOVER_OWNER_PID'], str(os.getpid()))
+
+    def test_takeover_rejects_invalid_direct_config_before_starting_child(self):
+        takeover = module.TakeoverSupervisor('3-4', None)
+        self.addCleanup(os.close, takeover.event_read)
+        self.addCleanup(os.close, takeover.event_write)
+        with patch.object(Path, 'read_text', return_value='{"direct_pdp": {}}'), \
+             patch.object(module.subprocess, 'Popen') as popen:
+            with self.assertRaisesRegex(RuntimeError, '配置不完整'):
+                takeover.start()
+        popen.assert_not_called()
 
     def test_proxy_lifecycle_owns_only_the_process_it_starts(self):
         proxy = module.ProxySupervisor(None)

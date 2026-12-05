@@ -5,6 +5,7 @@ import argparse
 import os
 from pathlib import Path
 import pwd
+import re
 import signal
 import socket
 import stat
@@ -57,6 +58,9 @@ class Supervisor:
         if self.child is not None and self.child.poll() is None:
             self.child.terminate()
             self.child.wait(timeout=30)
+        self.events()
+        if self.ready:
+            self.ready, self.recovering = False, True
 
     def restart(self):
         self.events()
@@ -184,6 +188,22 @@ class TakeoverSupervisor:
         config = json.loads((root / '.experimental-ims-relay.json').read_text())
         if not isinstance(config, dict) or not isinstance(config.get('direct_pdp'), dict):
             raise RuntimeError('接管需要先配置 direct_pdp 数据路径')
+        direct = config['direct_pdp']
+        interfaces = direct.get('interfaces')
+        if (not isinstance(interfaces, dict) or not interfaces or
+                any(not str(cid).isdigit() or not 1 <= int(cid) <= 255 or
+                    not isinstance(name, str) or not re.fullmatch(r'wan[1-9][0-9]*', name)
+                    for cid, name in interfaces.items()) or
+                len(set(interfaces.values())) != len(interfaces) or
+                any(config.get(key) for key in ('activate_ims', 'activate_data', 'shared_ipv4')) or
+                not all(key in config for key in ('host', 'peer', 'port'))):
+            raise RuntimeError('direct_pdp 配置不完整或与其他拨号模式冲突')
+        try:
+            prefix = int(direct.get('prefix', 24))
+        except (TypeError, ValueError) as error:
+            raise RuntimeError('direct_pdp 前缀无效') from error
+        if not 1 <= prefix <= 32:
+            raise RuntimeError('direct_pdp 前缀无效')
         serial = (Path('/sys/bus/usb/devices') / self.device / 'serial').read_text().strip()
         if not serial:
             raise RuntimeError('无法读取设备 ADB 序列号')
@@ -232,15 +252,22 @@ class AutomaticTakeover:
         self.attempts = []
 
     def poll(self, takeover, supervisor, log):
-        if not self.enabled or not supervisor.ready or takeover.status()['running']:
+        if not self.enabled or takeover.status()['running']:
             return
         path = Path('/sys/bus/usb/devices') / self.device
         try:
             identity = ((path / 'busnum').read_text().strip(),
                         (path / 'devnum').read_text().strip())
+            serial = (path / 'serial').read_text().strip()
         except OSError:
             return
         if identity == self.last_device:
+            return
+        try:
+            adb = subprocess.run(['adb', '-s', serial, 'get-state'], capture_output=True, text=True, timeout=2)
+        except (OSError, subprocess.TimeoutExpired):
+            return
+        if adb.returncode != 0 or adb.stdout.strip() != 'device':
             return
         self.attempts = [when for when in self.attempts if self.clock() - when < 300]
         if len(self.attempts) >= 3:
@@ -277,8 +304,15 @@ def recover_sigmo(supervisor, sigmo, log):
         print(f'桥接恢复后重启 Sigmo 失败：{error}', file=log, flush=True)
 
 
-def recover_takeover(takeover, supervisor, sigmo, log):
-    if not takeover.events():
+def recover_takeover(takeover, supervisor, sigmo, log, require_takeover=False):
+    was_ready = takeover.ready
+    became_ready = takeover.events()
+    if require_takeover and was_ready and not takeover.ready:
+        if sigmo:
+            sigmo.begin_recovery()
+        supervisor.stop()
+        print('设备接管已失效，桥接已停止。', file=log, flush=True)
+    if not became_ready:
         return
     try:
         if sigmo:
@@ -349,11 +383,12 @@ def main():
         direct_config = Path(__file__).resolve().parent.parent / '.experimental-ims-relay.json'
         automatic = AutomaticTakeover(args.device) if args.auto_takeover or direct_pdp_configured(direct_config) else None
         try:
-            supervisor.start()
+            if automatic is None:
+                supervisor.start()
             print(f'桥接管理器运行中；日志: {logpath}；按 Ctrl+C 停止。', flush=True)
             while not stopping:
                 try:
-                    recover_takeover(takeover, supervisor, sigmo, log)
+                    recover_takeover(takeover, supervisor, sigmo, log, automatic is not None)
                     recover_sigmo(supervisor, sigmo, log)
                     if automatic:
                         automatic.poll(takeover, supervisor, log)
@@ -373,8 +408,12 @@ def main():
                         if command == 'status':
                             result = supervisor.status()
                         elif command == 'restart':
+                            if automatic and not takeover.ready:
+                                raise RuntimeError('设备尚未接管，无法启动直接模式桥接')
                             result = supervisor.restart()
                         elif command in ('sigmo-status', 'sigmo-start', 'sigmo-stop', 'sigmo-restart') and sigmo:
+                            if automatic and command in ('sigmo-start', 'sigmo-restart') and not takeover.ready:
+                                raise RuntimeError('设备尚未接管，无法启动 Sigmo')
                             result = getattr(sigmo, command.removeprefix('sigmo-'))()
                         elif command in ('proxy-status', 'proxy-start', 'proxy-stop'):
                             action = command.removeprefix('proxy-')
@@ -384,6 +423,9 @@ def main():
                         elif command in ('takeover-status', 'takeover-start', 'takeover-stop'):
                             if automatic and command == 'takeover-stop':
                                 automatic.enabled = False
+                                if sigmo:
+                                    sigmo.begin_recovery()
+                                supervisor.stop()
                             result = getattr(takeover, command.removeprefix('takeover-'))()
                             if automatic and command == 'takeover-start':
                                 automatic.enabled = True
