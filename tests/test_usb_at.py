@@ -11,7 +11,7 @@ from zxic_qmi.usb_at import ATCommandError, USBAT
 class ATWriteTest(unittest.TestCase):
     def test_short_write_fails_without_reading_or_retrying(self):
         at = object.__new__(USBAT)
-        at.handle, at.port = None, 4
+        at.handle, at.port, at.awaiting_terminal = None, 4, False
         with patch.object(at, 'read') as read, patch('zxic_qmi.usb_at.usb.libusb_bulk_transfer') as transfer:
             def short_write(_handle, _port, _wire, length, count, _timeout):
                 ctypes.cast(count, ctypes.POINTER(ctypes.c_int))[0] = length - 1
@@ -22,9 +22,45 @@ class ATWriteTest(unittest.TestCase):
             transfer.assert_called_once()
             read.assert_not_called()
 
+    def test_timeout_blocks_next_command_until_late_terminal(self):
+        at = object.__new__(USBAT)
+        at.handle, at.port, at.awaiting_terminal = None, 4, False
+        at.lines, at.sms_pending, at.sms_event, at.stk_event = b'', False, None, None
+        def full_write(_handle, _port, _wire, length, count, _timeout):
+            ctypes.cast(count, ctypes.POINTER(ctypes.c_int))[0] = length
+            return 0
+        with patch('zxic_qmi.usb_at.usb.libusb_bulk_transfer', side_effect=full_write) as transfer:
+            with self.assertRaises(RuntimeError):
+                at._at('AT+CGACT=1,3', timeout=0)
+            with self.assertRaisesRegex(RuntimeError, '尚未收到结束响应'):
+                at._at('AT+CGACT?')
+            self.assertEqual(transfer.call_count, 1)
+            at._observe(b'\r\n+CEREG: 2\r\n')
+            self.assertTrue(at.awaiting_terminal)
+            at._observe(b'\r\n+CME ERROR: 30\r')
+            self.assertTrue(at.awaiting_terminal)
+            at._observe(b'\n')
+            self.assertFalse(at.awaiting_terminal)
+            with patch.object(at, 'read', return_value=b'\r\nOK\r\n'):
+                self.assertIn('OK', at._at('AT+CGACT?'))
+
+    def test_sms_prompt_timeout_blocks_followup_command(self):
+        at = object.__new__(USBAT)
+        at.handle, at.port, at.awaiting_terminal = None, 4, False
+        def full_write(_handle, _port, _wire, length, count, _timeout):
+            ctypes.cast(count, ctypes.POINTER(ctypes.c_int))[0] = length
+            return 0
+        with patch('zxic_qmi.usb_at.usb.libusb_bulk_transfer', side_effect=full_write) as transfer, \
+             patch('zxic_qmi.usb_at.time.monotonic', side_effect=[0, 11]):
+            with self.assertRaisesRegex(RuntimeError, '短信输入提示'):
+                at._at_pdu('AT+CMGS=1', b'\0\1')
+            with self.assertRaisesRegex(RuntimeError, '尚未收到结束响应'):
+                at._at('AT')
+            self.assertEqual(transfer.call_count, 1)
+
     def test_full_write_reads_response(self):
         at = object.__new__(USBAT)
-        at.handle, at.port = None, 4
+        at.handle, at.port, at.awaiting_terminal = None, 4, False
         with patch.object(at, 'read', return_value=b'\r\nOK\r\n') as read, patch('zxic_qmi.usb_at.usb.libusb_bulk_transfer') as transfer:
             def full_write(_handle, _port, _wire, length, count, _timeout):
                 ctypes.cast(count, ctypes.POINTER(ctypes.c_int))[0] = length
@@ -36,7 +72,7 @@ class ATWriteTest(unittest.TestCase):
 
     def test_terminal_error_is_distinguished_from_timeout(self):
         at = object.__new__(USBAT)
-        at.handle, at.port = None, 4
+        at.handle, at.port, at.awaiting_terminal = None, 4, False
         def full_write(_handle, _port, _wire, length, count, _timeout):
             ctypes.cast(count, ctypes.POINTER(ctypes.c_int))[0] = length
             return 0
@@ -48,6 +84,7 @@ class ATWriteTest(unittest.TestCase):
                 with self.assertRaises(RuntimeError) as caught:
                     at._at('AT', timeout=0)
                 self.assertNotIsInstance(caught.exception, ATCommandError)
+            at.awaiting_terminal = False
             with patch.object(at, 'read', return_value=b'\r\n+NOTICE: ERROR status\r\n\r\nOK\r\n'):
                 self.assertIn('OK', at._at('AT'))
 
@@ -68,7 +105,7 @@ class ATRTest(unittest.TestCase):
 
     def test_get_atr_queries_current_value_and_discards_old_value(self):
         at = object.__new__(USBAT)
-        at.lock, at.lines, at.atr, at.stk_event = threading.Lock(), b'', b'old', None
+        at.lock, at.lines, at.atr, at.stk_event, at.awaiting_terminal = threading.Lock(), b'', b'old', None, False
         at.atr_supported = True
         at.sms_event, at.sms_pending = None, False
 
@@ -84,7 +121,7 @@ class ATRTest(unittest.TestCase):
 
     def test_queries_atr_after_enabling_notifications(self):
         at = object.__new__(USBAT)
-        at.atr, at.lines, at.stk_event = None, b'', None
+        at.atr, at.lines, at.stk_event, at.awaiting_terminal = None, b'', None, False
         at.sms_event, at.sms_pending = None, False
         commands = []
 
@@ -138,7 +175,7 @@ class ATRTest(unittest.TestCase):
 
     def test_sms_notifications_survive_split_usb_reads(self):
         at = object.__new__(USBAT)
-        at.lines, at.stk_event, at.sms_pending = b'', None, False
+        at.lines, at.stk_event, at.sms_pending, at.awaiting_terminal = b'', None, False, False
         events = []
         at.sms_event = events.append
         at._observe(b'\r\n+CMT: ,4\r\n0001')
@@ -147,7 +184,7 @@ class ATRTest(unittest.TestCase):
 
     def test_sms_pdu_length_and_interleaved_notifications(self):
         at = object.__new__(USBAT)
-        at.lines, at.stk_event, at.sms_pending = b'', None, False
+        at.lines, at.stk_event, at.sms_pending, at.awaiting_terminal = b'', None, False, False
         events = []
         at.sms_event = events.append
         at._observe(b'+CMT: ,4\r\n+CMTI: "SM",7\r\n02912101020304\r\n')
@@ -159,7 +196,7 @@ class ATRTest(unittest.TestCase):
 
     def test_incomplete_sms_does_not_capture_an_at_response_pdu(self):
         at = object.__new__(USBAT)
-        at.lines, at.stk_event, at.sms_pending = b'', None, False
+        at.lines, at.stk_event, at.sms_pending, at.awaiting_terminal = b'', None, False, False
         events = []
         at.sms_event = events.append
         at._observe(b'+CMT: ,4\r\n+CMGR: 0,,4\r\n0001020304\r\nOK\r\n')
@@ -168,7 +205,7 @@ class ATRTest(unittest.TestCase):
 
     def test_registration_notifications_do_not_interrupt_direct_sms(self):
         at = object.__new__(USBAT)
-        at.lines, at.stk_event, at.sms_pending = b'', None, False
+        at.lines, at.stk_event, at.sms_pending, at.awaiting_terminal = b'', None, False, False
         events = []
         at.sms_event = events.append
         at._observe(b'+CMT: ,4\r\n+CREG: 1\r\n+CGREG: 5\r\n+CEREG: 5\r\n0001020304\r\n')
@@ -176,7 +213,7 @@ class ATRTest(unittest.TestCase):
 
     def test_vendor_refresh_notification_survives_split_usb_reads(self):
         at = object.__new__(USBAT)
-        at.lines, at.stk_event, at.sms_pending = b'', None, False
+        at.lines, at.stk_event, at.sms_pending, at.awaiting_terminal = b'', None, False, False
         at.sms_event = None
         output = StringIO()
         with redirect_stdout(output):

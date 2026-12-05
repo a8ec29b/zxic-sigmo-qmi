@@ -157,7 +157,7 @@ class USSDDispatchTest(unittest.TestCase):
     def test_usb_observer_reassembles_ussd_notification(self):
         from zxic_qmi.usb_at import USBAT
         at = object.__new__(USBAT)
-        at.lines, at.sms_pending, at.sms_event, at.stk_event = b'', False, None, None
+        at.lines, at.sms_pending, at.sms_event, at.stk_event, at.awaiting_terminal = b'', False, None, None, False
         events = []
         at.ussd_event = events.append
         at._observe(b'\r\n+CUSD: 1,"Choose,')
