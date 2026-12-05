@@ -24,4 +24,4 @@
 
 当前测试固件可用 `pkexec python3 "$PWD/scripts/rpm-takeover.py" ADB序列号` 临时停止厂商后台并接管两个 USB AT 口。程序运行期间需要保持主机和 ADB 连接；正常停止、心跳丢失或转发器退出会触发设备重启，恢复厂商后台，也会中断当前网络。该实验不修改开机配置，当前固件之外的 RPM/TTY 映射未经验证，且没有消除设备启动后、接管前的厂商短信抢收窗口。直接 PDP 转发需另行配置，见 `docs/integration.md`。
 
-桥接管理器还提供 `scripts/bridge-control.py takeover-start`、`takeover-status` 和 `takeover-stop` 管理临时接管。启动前须配置 `direct_pdp`，并确认 USB 序列号与 ADB 序列号一致；接管就绪后管理器重启桥接及受管理的 Sigmo。停止接管会重启设备恢复原厂服务。拔插后不会自动重新接管，管理器集成尚待实机验证；不要同时运行独立接管程序。
+桥接管理器还提供 `scripts/bridge-control.py takeover-start`、`takeover-status` 和 `takeover-stop` 管理临时接管。启动前须配置 `direct_pdp`，并确认 USB 序列号与 ADB 序列号一致；接管就绪后管理器重启桥接及受管理的 Sigmo。配置 `direct_pdp` 后，管理器会在桥接就绪后自动接管，并在 USB 重新枚举后再次尝试；也可用 `--auto-takeover` 显式启用。手动 `takeover-stop` 会关闭本次自动接管并重启设备恢复原厂服务；手动 `takeover-start` 可重新启用。五分钟内尝试三次后自动接管会暂停，需检查日志并手动启动。自动接管的核心流程已用实机及临时测试程序验证，完整管理器启动与物理拔插恢复尚未验证；不要同时运行独立接管程序。

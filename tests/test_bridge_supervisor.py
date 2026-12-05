@@ -17,6 +17,59 @@ takeover_spec.loader.exec_module(takeover_module)
 
 
 class SupervisorTest(unittest.TestCase):
+    def test_direct_pdp_config_enables_automatic_takeover(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'relay.json'
+            self.assertFalse(module.direct_pdp_configured(path))
+            path.write_text('{"activate_ims": true}')
+            self.assertFalse(module.direct_pdp_configured(path))
+            path.write_text('{"direct_pdp": {"interfaces": {"3": "wan3"}}}')
+            self.assertTrue(module.direct_pdp_configured(path))
+
+    def test_automatic_takeover_waits_for_bridge_and_retries_after_usb_reenumeration(self):
+        auto = module.AutomaticTakeover('3-4')
+        takeover, bridge, log = Mock(), Mock(), StringIO()
+        takeover.status.return_value = {'running': False}
+        bridge.ready = False
+        identity = {'busnum': '3', 'devnum': '10'}
+        with patch.object(Path, 'read_text', lambda path: identity[path.name]):
+            auto.poll(takeover, bridge, log)
+            takeover.start.assert_not_called()
+            bridge.ready = True
+            auto.poll(takeover, bridge, log)
+            auto.poll(takeover, bridge, log)
+            self.assertEqual(takeover.start.call_count, 1)
+            identity['devnum'] = '11'
+            auto.poll(takeover, bridge, log)
+            self.assertEqual(takeover.start.call_count, 2)
+            auto.enabled = False
+            identity['devnum'] = '12'
+            auto.poll(takeover, bridge, log)
+            self.assertEqual(takeover.start.call_count, 2)
+
+    def test_automatic_takeover_stops_reboot_loop(self):
+        auto = module.AutomaticTakeover('3-4', clock=lambda: 100)
+        takeover, bridge, log = Mock(), Mock(ready=True), StringIO()
+        takeover.status.return_value = {'running': False}
+        identity = {'busnum': '3', 'devnum': '10'}
+        with patch.object(Path, 'read_text', lambda path: identity[path.name]):
+            for number in range(10, 14):
+                identity['devnum'] = str(number)
+                auto.poll(takeover, bridge, log)
+        self.assertEqual(takeover.start.call_count, 3)
+        self.assertFalse(auto.enabled)
+
+    def test_automatic_takeover_does_not_repeat_failed_start_on_same_device(self):
+        auto = module.AutomaticTakeover('3-4')
+        takeover, bridge, log = Mock(), Mock(ready=True), StringIO()
+        takeover.status.return_value = {'running': False}
+        takeover.start.side_effect = RuntimeError('configuration unavailable')
+        with patch.object(Path, 'read_text', lambda path: {'busnum': '3', 'devnum': '10'}[path.name]):
+            auto.poll(takeover, bridge, log)
+            auto.poll(takeover, bridge, log)
+        takeover.start.assert_called_once()
+        self.assertIn('configuration unavailable', log.getvalue())
+
     def test_takeover_does_not_stop_vendor_after_owner_exits_during_deployment(self):
         with patch.object(sys, 'argv', ['rpm-takeover.py', 'serial']), \
              patch.dict(os.environ, {'ZXIC_TAKEOVER_OWNER_PID': '123'}), \

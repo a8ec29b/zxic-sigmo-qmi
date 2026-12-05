@@ -223,6 +223,47 @@ class TakeoverSupervisor:
         return self.status()
 
 
+class AutomaticTakeover:
+    def __init__(self, device, clock=time.monotonic):
+        self.device = device
+        self.clock = clock
+        self.enabled = True
+        self.last_device = None
+        self.attempts = []
+
+    def poll(self, takeover, supervisor, log):
+        if not self.enabled or not supervisor.ready or takeover.status()['running']:
+            return
+        path = Path('/sys/bus/usb/devices') / self.device
+        try:
+            identity = ((path / 'busnum').read_text().strip(),
+                        (path / 'devnum').read_text().strip())
+        except OSError:
+            return
+        if identity == self.last_device:
+            return
+        self.attempts = [when for when in self.attempts if self.clock() - when < 300]
+        if len(self.attempts) >= 3:
+            self.enabled = False
+            print('自动接管频繁重试，已暂停；请检查设备和日志。', file=log, flush=True)
+            return
+        self.last_device = identity
+        self.attempts.append(self.clock())
+        try:
+            takeover.start()
+            print('已启动自动设备接管。', file=log, flush=True)
+        except (OSError, ValueError, RuntimeError) as error:
+            print(f'自动接管启动失败：{error}', file=log, flush=True)
+
+
+def direct_pdp_configured(path):
+    try:
+        config = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return False
+    return isinstance(config, dict) and isinstance(config.get('direct_pdp'), dict)
+
+
 def recover_sigmo(supervisor, sigmo, log):
     event = supervisor.events()
     if sigmo is None:
@@ -254,6 +295,7 @@ def main():
     parser.add_argument('device', help='USB 设备名')
     parser.add_argument('--sim-command', choices=('zsim', 'zsim-quoted', 'csim', 'csim-quoted', 'auto'), default='zsim')
     parser.add_argument('--sigmo', type=Path, help='Sigmo 可执行文件；允许通过管理器启动并授予网络管理能力')
+    parser.add_argument('--auto-takeover', action='store_true', help='桥接就绪后自动临时停用厂商后台并接管设备')
     args = parser.parse_args()
     if os.geteuid() != 0 or 'PKEXEC_UID' not in os.environ:
         raise SystemExit('请使用 pkexec 启动桥接管理器')
@@ -304,6 +346,8 @@ def main():
         sigmo = SigmoSupervisor(args.sigmo.resolve(), uid, sigmo_log) if sigmo_log else None
         proxy = ProxySupervisor(log)
         takeover = TakeoverSupervisor(args.device, log)
+        direct_config = Path(__file__).resolve().parent.parent / '.experimental-ims-relay.json'
+        automatic = AutomaticTakeover(args.device) if args.auto_takeover or direct_pdp_configured(direct_config) else None
         try:
             supervisor.start()
             print(f'桥接管理器运行中；日志: {logpath}；按 Ctrl+C 停止。', flush=True)
@@ -311,6 +355,8 @@ def main():
                 try:
                     recover_takeover(takeover, supervisor, sigmo, log)
                     recover_sigmo(supervisor, sigmo, log)
+                    if automatic:
+                        automatic.poll(takeover, supervisor, log)
                 except (OSError, subprocess.TimeoutExpired) as error:
                     print(f'管理器恢复操作失败：{error}', file=log, flush=True)
                 try:
@@ -336,7 +382,13 @@ def main():
                                 raise RuntimeError('请先停止受管理的 Sigmo')
                             result = getattr(proxy, action)()
                         elif command in ('takeover-status', 'takeover-start', 'takeover-stop'):
+                            if automatic and command == 'takeover-stop':
+                                automatic.enabled = False
                             result = getattr(takeover, command.removeprefix('takeover-'))()
+                            if automatic and command == 'takeover-start':
+                                automatic.enabled = True
+                                automatic.attempts.clear()
+                            result['automatic'] = bool(automatic and automatic.enabled)
                         else:
                             result = {'error': 'unsupported command'}
                         connection.sendall((json.dumps(result) + '\n').encode())
