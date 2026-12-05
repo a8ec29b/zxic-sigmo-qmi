@@ -143,6 +143,7 @@ class VoiceUSSD:
                     self.waiting = status == 1
                     self.uncertain = False
                 elif status in (2, 3, 4, 5):
+                    logging.warning('USSD session ended with status %d', status)
                     if self.pending:
                         self.out.append(self.pending.response(error=3))
                         self.pending = self.deadline = None
