@@ -109,9 +109,15 @@ class WDS:
     def end_session(self, client):
         session = self.sessions.get(client)
         if session:
+            started = time.monotonic()
             session[1].close()
+            relay_elapsed = time.monotonic() - started
             if self.activator is not None:
                 self.release_pdp(session[2].cid, session[1].interface, session[3].ip, client)
+            elapsed = time.monotonic() - started
+            if elapsed >= 3:
+                logging.warning('WDS session release took %.1fs (relay %.1fs, PDP %.1fs)',
+                                elapsed, relay_elapsed, elapsed - relay_elapsed)
             del self.sessions[client]
 
     def release_pdp(self, cid, interface, address, excluding=None):
