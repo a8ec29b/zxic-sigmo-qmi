@@ -42,8 +42,10 @@ def main():
     args = parser.parse_args()
     signal.signal(signal.SIGTERM, lambda *_: raise_exit())
     stk_notifications = queue.SimpleQueue()
+    sms_notifications = queue.SimpleQueue()
     at = USBAT(args.device)
     at.stk_event = stk_notifications.put
+    at.sms_event = sms_notifications.put
     with at:
         at.start_atr_notifications()
         os.makedirs(os.path.dirname(os.path.abspath(args.auth_db)), exist_ok=True)
@@ -58,7 +60,7 @@ def main():
         cat = CAT(uim, stk_notifications)
         uim.on_card_change = cat.card_changed
         os.makedirs(os.path.dirname(os.path.abspath(args.wms_db)), exist_ok=True)
-        wms = WMS(at, args.wms_db, uim.sms_identity)
+        wms = WMS(at, args.wms_db, uim.sms_identity, sms_notifications)
         voice = VoiceUSSD(at, time.monotonic) if args.experimental_ussd else None
         if voice:
             at.ussd_event = voice.notifications.put

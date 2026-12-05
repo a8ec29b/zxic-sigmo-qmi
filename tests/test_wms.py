@@ -4,6 +4,7 @@ import threading
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from zxic_qmi.control import Control
 from zxic_qmi.qmux import translate
@@ -56,6 +57,38 @@ class WMSTest(unittest.TestCase):
 
     def send(self, message, values):
         return response(translate(request(5, message, values), None, wms=self.wms))
+
+    def test_sms_received_before_wms_initialization_is_stored(self):
+        from zxic_qmi.usb_at import USBAT
+        from zxic_qmi.__main__ import main
+
+        class OpeningAT(USBAT):
+            def __enter__(self):
+                self._observe(b'\r\n+CMT: ,3\r\n00010203\r\n')
+                return self
+
+            def __exit__(self, *_args):
+                pass
+
+            def start_atr_notifications(self):
+                raise RuntimeError('stop after USB open')
+
+        at = object.__new__(OpeningAT)
+        at.lines, at.sms_pending, at.awaiting_terminal = b'', False, False
+        at.ussd_event = None
+        with patch('sys.argv', ['zxic_qmi', '--device', '3-4']), \
+             patch('zxic_qmi.__main__.USBAT', return_value=at), \
+             self.assertRaisesRegex(RuntimeError, 'stop after USB open'):
+            main()
+        wms = WMS(at, sim_identity=lambda: b'1234567890', notifications=at.sms_event.__self__)
+        try:
+            self.assertEqual(wms.process_notifications(), [])
+            self.assertEqual(wms.request(1, 0x31, {1: b'\x01'}),
+                             [(1, struct.pack('<IIB', 1, 1, 1))])
+            self.assertEqual(wms.request(1, 0x22, {1: b'\x01\x01\x00\x00\x00'}),
+                             [(1, bytes.fromhex('0106040000010203'))])
+        finally:
+            wms.shutdown()
 
     def test_lists_and_filters_stored_messages(self):
         result = self.send(0x31, [(1, b'\x00'), (0x11, b'\x01')])

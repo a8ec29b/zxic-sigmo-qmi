@@ -67,14 +67,14 @@ def _messages(response):
 
 
 class WMS:
-    def __init__(self, at, database=':memory:', sim_identity=None):
+    def __init__(self, at, database=':memory:', sim_identity=None, notifications=None):
         self.at = at
         self.sim_identity = sim_identity
         self.db = sqlite3.connect(database)
         self.db.execute('CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY AUTOINCREMENT, tag INTEGER NOT NULL, pdu BLOB NOT NULL, iccid BLOB)')
         if 'iccid' not in {column[1] for column in self.db.execute('PRAGMA table_info(messages)')}:
             self.db.execute('ALTER TABLE messages ADD COLUMN iccid BLOB')
-        self.notifications = queue.SimpleQueue()
+        self.notifications = notifications if notifications is not None else queue.SimpleQueue()
         self.at.sms_event = self.notifications.put
         self.clients = set()
         self.original_cnmi = None
