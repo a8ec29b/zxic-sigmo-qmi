@@ -117,6 +117,19 @@ class WDSTest(unittest.TestCase):
         self.assertEqual(wds.poll_events(10), [])
         self.assertEqual(control.profile_names.call_count, 3)
 
+    def test_direct_profile_authentication_changes_emit_modified_event(self):
+        control = Mock()
+        control.profile_names.return_value = {}
+        control.profile_authentications.return_value = {1: (1, 'old')}
+        wds = WDS(AT(), direct_profiles=control)
+        wds.request(1, 0xA7, {0x10: b'\x01\x00\x01'})
+        wds.request(1, 0x03, {0x19: b'\x01'})
+        control.profile_authentications.return_value = {1: (2, 'new')}
+        self.assertEqual(wds.poll_events(0)[0][13:], bytes.fromhex('100300000103'))
+        wds.request(2, 0x28, {1: b'\0\x01', 0x1c: b'new-secret'})
+        self.assertEqual(wds.poll_events(10)[0][13:], bytes.fromhex('100300000103'))
+        self.assertEqual(wds.poll_events(20), [])
+
     def test_profile_change_subscription_reports_filtered_changes(self):
         wds = WDS(AT())
         snapshots = [{1: 'old', 2: 'unchanged'}, {1: 'new', 3: 'created'},

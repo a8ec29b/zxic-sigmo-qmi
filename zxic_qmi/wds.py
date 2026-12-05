@@ -36,12 +36,15 @@ class WDS:
         self.profile_filters = {}
         self.profile_clients = set()
         self.profile_snapshots = {}
+        self.profile_auth_revisions = {}
         self.next_profile_poll = 0
 
     def profile_snapshot(self):
         definitions, vendor = self.profiles()
         names = self.direct_profiles.profile_names(definitions) if self.direct_profiles is not None else {}
-        snapshot = {item.cid: (item, names.get(item.cid, '')) for item in definitions}
+        auth = self.direct_profiles.profile_authentications() if self.direct_profiles is not None else {}
+        snapshot = {item.cid: (item, names.get(item.cid, ''), auth.get(item.cid),
+                               self.profile_auth_revisions.get(item.cid, 0)) for item in definitions}
         snapshot.update({index: (item, vendor.get(index + 1) if item.family == 4 and
                                 vendor_families(item, vendor) == {4, 6} else None)
                          for index, item in vendor.items()
@@ -585,6 +588,7 @@ class WDS:
                 authentication = (mode, username, password)
             if authentication is not None:
                 self.direct_profiles.update_profile(profile[1], apn, pdp_type, name, authentication=authentication)
+                self.profile_auth_revisions[profile[1]] = self.profile_auth_revisions.get(profile[1], 0) + 1
             else:
                 self.direct_profiles.update_profile(profile[1], apn, pdp_type, name)
             return []

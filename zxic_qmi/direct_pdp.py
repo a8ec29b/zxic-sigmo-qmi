@@ -307,11 +307,14 @@ class DirectPDPActivator(IMSActivator):
                 values[cid] = (mode, username)
         return values
 
-    def profile_authentication(self, cid):
+    def profile_authentications(self):
         try:
-            return self._authentication().get(cid)
+            return self._authentication()
         except ATCommandError:
-            return None
+            return {}
+
+    def profile_authentication(self, cid):
+        return self.profile_authentications().get(cid)
 
     @staticmethod
     def _validate_authentication(authentication, allow_none=False):
