@@ -344,8 +344,9 @@ class NetworkScan:
 
     def cancel(self):
         if self.process is not None:
-            logging.info('waiting for network operation before bridge shutdown')
+            print('等待网络操作结束后关闭桥接。', flush=True)
             self.process.communicate()
+            print(f'网络操作子进程已结束：{self.process.returncode}。', flush=True)
             self.process = self.request = None
             self.abandoned = False
             self.deadline = None
