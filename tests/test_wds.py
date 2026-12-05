@@ -661,6 +661,19 @@ class WDSTest(unittest.TestCase):
             with self.assertRaises(Unsupported):
                 wds.request(1, 0x20, {0x14: b'web', 0x17: b'user'})
 
+    def test_start_forwards_authentication_to_direct_pdp_relay(self):
+        context, = runtime_contexts('+CGCONTRDP: 1,5,"web","10.0.0.1"')
+        relay = Mock(running=True)
+        relay.start.return_value = (context, ipaddress.IPv4Interface('10.0.0.1/24'))
+        with tempfile.TemporaryDirectory() as directory:
+            mode = Path(directory) / 'aggregation'
+            mode.write_text('0')
+            wds = WDS(AT(), WDA(mode, 4), relay_factory=lambda: relay, direct_profiles=Mock())
+            wds.request(1, 0x20, {0x14: b'web', 0x19: b'\x04', 0x16: b'\x03',
+                                  0x17: b'user', 0x18: b'password'})
+        relay.start.assert_called_once_with(None, apn='web', family=4,
+                                           authentication=(3, 'user', 'password'))
+
     def test_ims_session_requires_live_relay_and_releases_it(self):
         class ActiveAT(AT):
             def at(self, command):

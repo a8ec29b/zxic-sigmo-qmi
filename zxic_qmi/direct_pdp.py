@@ -33,6 +33,7 @@ class DirectPDPActivator(IMSActivator):
         self.configured = {}
         self.ipv6_owned = {}
         self.ipv4_owned = {}
+        self.auth_owned = {}
         self.create_profiles = create_profiles
         self.profile_db = profile_db
 
@@ -247,12 +248,55 @@ class DirectPDPActivator(IMSActivator):
                            (imei, cid, apn, pdp_type, original_name if name is None else name))
         self._finish_profile_change(cid)
 
-    def acquire_data(self, apn, cid=None, family=None):
+    def _authentication(self):
+        response = self.at.at('AT+ZGPCOAUTH?')
+        values = {}
+        for line in response.splitlines():
+            if line.strip().startswith('+ZGPCOAUTH:'):
+                fields = next(csv.reader([line.split(':', 1)[1].strip()], skipinitialspace=True, strict=True))
+                if len(fields) != 3:
+                    raise RuntimeError('invalid PDP authentication response')
+                cid, username, mode = int(fields[0]), fields[1], int(fields[2])
+                if cid in values or mode not in (0, 1, 2, 3):
+                    raise RuntimeError('invalid PDP authentication response')
+                values[cid] = (mode, username)
+        return values
+
+    def _clear_authentication(self, cid):
+        if cid not in self.auth_owned:
+            return
+        mode, username, _ = self.auth_owned[cid]
+        records = self._authentication()
+        if cid in records:
+            if records[cid] != (mode, username):
+                raise RuntimeError('PDP authentication changed since activation')
+            self.at.at(f'AT+ZGPCOAUTH={cid}')
+            if cid in self._authentication():
+                raise RuntimeError('PDP authentication removal was not confirmed')
+        del self.auth_owned[cid]
+
+    def check_authentication(self, contexts, authentication):
+        for definition, _ in contexts:
+            if definition.cid in self.auth_owned:
+                if self.auth_owned[definition.cid] != authentication:
+                    raise RuntimeError('PDP authentication differs from existing session')
+            elif authentication is not None:
+                raise RuntimeError('cannot verify authentication of existing PDP')
+
+    def acquire_data(self, apn, cid=None, family=None, authentication=None):
         if family not in (4, 6) or not apn or apn.casefold() == 'ims':
             raise RuntimeError('direct PDP requires an IPv4 or IPv6 data family')
-        return self._acquire(apn, cid, family, allow_create=self.create_profiles)
+        return self._acquire(apn, cid, family, allow_create=self.create_profiles, authentication=authentication)
 
-    def _acquire(self, apn, cid, family, allow_create):
+    def _acquire(self, apn, cid, family, allow_create, authentication=None):
+        if authentication is not None:
+            mode, username, password = authentication
+            if (mode not in (1, 2, 3) or any(len(value) > 64 or
+                    any(ord(ch) < 32 or ord(ch) > 126 or ch in '\\"' for ch in value)
+                    for value in (username, password))):
+                raise ValueError('unsupported PDP authentication')
+            if self.profile_db is None:
+                raise RuntimeError('PDP authentication requires persistent operation tracking')
         existing = context_definitions(self.at.at('AT+CGDCONT?'))
         definitions = [item for item in existing
                        if item.apn.casefold() == apn.casefold() and item.cid in self.interfaces
@@ -293,6 +337,8 @@ class DirectPDPActivator(IMSActivator):
             routes = self.device('ip', version, 'route', 'show', 'table', 'all')
             if re.search(r'\bdev\s+' + re.escape(interface) + r'(?:\s|$)', routes):
                 raise RuntimeError('mapped interface already has routes')
+        if authentication is not None and target in self._authentication():
+            raise RuntimeError('PDP already has authentication that cannot be restored')
         self.pending.add(target)
         if create:
             self._begin_profile_change(target, 'create')
@@ -302,11 +348,21 @@ class DirectPDPActivator(IMSActivator):
             if len(definitions) != 1 or (definitions[0].apn, definitions[0].pdp_type) != (apn, 'IPV4V6'):
                 raise RuntimeError('direct PDP definition was not confirmed')
             self._finish_profile_change(target)
-        self._begin_profile_change(target, 'activate')
+        self._begin_profile_change(target, 'activate-auth' if authentication is not None else 'activate')
+        if authentication is not None:
+            mode, username, password = authentication
+            self.auth_owned[target] = authentication
+            try:
+                self.at.at(f'AT+ZGPCOAUTH={target},"{username}","{password}",{mode}')
+            except RuntimeError:
+                raise RuntimeError('PDP authentication setting failed or is unconfirmed') from None
+            if self._authentication().get(target) != (mode, username):
+                raise RuntimeError('PDP authentication setting was not confirmed')
         try:
             self.at.at(f'AT+CGACT=1,{target}', timeout=25)
         except ATCommandError:
             if context_activity(self.at.at('AT+CGACT?')).get(target) is False:
+                self._clear_authentication(target)
                 self._finish_profile_change(target)
             raise
         deadline = time.monotonic() + 15
@@ -414,6 +470,7 @@ class DirectPDPActivator(IMSActivator):
         if active is None:
             raise RuntimeError('direct PDP activity is unknown')
         if not active:
+            self._clear_authentication(cid)
             self._finish_profile_change(cid)
             return
         link = self.device('ip', '-o', 'link', 'show', interface)
@@ -428,6 +485,7 @@ class DirectPDPActivator(IMSActivator):
         self.at.at(f'AT+CGACT=0,{cid}', timeout=25)
         if context_activity(self.at.at('AT+CGACT?')).get(cid) is not False:
             raise RuntimeError('direct PDP deactivation was not confirmed')
+        self._clear_authentication(cid)
         self._finish_profile_change(cid)
         print(f'Unaddressed direct PDP {cid} released.', flush=True)
 
@@ -493,6 +551,7 @@ class DirectPDPActivator(IMSActivator):
             self.at.at(f'AT+CGACT=0,{cid}', timeout=25)
             if context_activity(self.at.at('AT+CGACT?')).get(cid) is not False:
                 raise RuntimeError('direct PDP deactivation was not confirmed')
+        self._clear_authentication(cid)
         del self.configured[cid]
         self.ipv6_owned.pop(cid, None)
         self.ipv4_owned.pop(cid, None)

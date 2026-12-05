@@ -70,6 +70,89 @@ class DirectPDPTest(unittest.TestCase):
         self.assertEqual(self.activator.created, {})
         self.assertNotIn('AT+CGDCONT=3', self.at.commands)
 
+    def test_authentication_lifecycle_and_dual_stack_consistency(self):
+        class AuthAT(AT):
+            def __init__(self):
+                super().__init__()
+                self.auth = False
+
+            def at(self, command, timeout=None):
+                if command == 'AT+CGSN':
+                    return '+CGSN: 123456789012345\r\nOK\r\n'
+                if command == 'AT+ZGPCOAUTH?':
+                    return ('+ZGPCOAUTH: 3,"user",3\r\n' if self.auth else '') + 'OK\r\n'
+                if command == 'AT+ZGPCOAUTH=3,"user","secret",3':
+                    self.commands.append(command)
+                    self.auth = True
+                    return 'OK\r\n'
+                if command == 'AT+ZGPCOAUTH=3':
+                    self.commands.append(command)
+                    self.auth = False
+                    return 'OK\r\n'
+                return super().at(command, timeout)
+
+        at = AuthAT()
+        with tempfile.TemporaryDirectory() as directory:
+            activator = DirectPDPActivator(at, 'serial', {'3': 'wan3'}, profile_db=directory + '/profiles.db')
+            with patch.object(activator, 'device', side_effect=self.device):
+                auth = (3, 'user', 'secret')
+                contexts = activator.acquire_data('cmhk', family=4, authentication=auth)
+                self.assertTrue(at.auth)
+                activator.check_authentication(contexts, auth)
+                with self.assertRaisesRegex(RuntimeError, 'differs'):
+                    activator.check_authentication(contexts, (3, 'user', 'other'))
+                activator.release(3, 'wan3', contexts[0][1].local)
+                self.assertFalse(at.auth)
+                self.assertEqual(activator.pending_profiles(), set())
+
+    def test_existing_authentication_is_never_overwritten(self):
+        original = self.at.at
+        def at(command, timeout=None):
+            if command == 'AT+CGSN':
+                return '+CGSN: 123456789012345\r\nOK\r\n'
+            if command == 'AT+ZGPCOAUTH?':
+                return '+ZGPCOAUTH: 3,"existing",1\r\nOK\r\n'
+            return original(command, timeout)
+        with tempfile.TemporaryDirectory() as directory:
+            activator = DirectPDPActivator(self.at, 'serial', {'3': 'wan3'}, profile_db=directory + '/profiles.db')
+            with patch.object(self.at, 'at', side_effect=at), patch.object(activator, 'device', side_effect=self.device):
+                with self.assertRaisesRegex(RuntimeError, 'cannot be restored'):
+                    activator.acquire_data('cmhk', family=4, authentication=(3, 'user', 'secret'))
+                self.assertEqual(activator.pending_profiles(), set())
+        self.assertFalse(self.at.active)
+
+    def test_auth_write_timeout_leaves_persistent_pending_without_secret(self):
+        original = self.at.at
+        def at(command, timeout=None):
+            if command == 'AT+CGSN':
+                return '+CGSN: 123456789012345\r\nOK\r\n'
+            if command == 'AT+ZGPCOAUTH?':
+                return 'OK\r\n'
+            if command.startswith('AT+ZGPCOAUTH=3,'):
+                raise RuntimeError(command)
+            return original(command, timeout)
+        with tempfile.TemporaryDirectory() as directory:
+            database = directory + '/profiles.db'
+            activator = DirectPDPActivator(self.at, 'serial', {'3': 'wan3'}, profile_db=database)
+            with patch.object(self.at, 'at', side_effect=at), patch.object(activator, 'device', side_effect=self.device):
+                with self.assertRaises(RuntimeError) as error:
+                    activator.acquire_data('cmhk', family=4, authentication=(3, 'user', 'secret'))
+                self.assertNotIn('secret', str(error.exception))
+                restarted = DirectPDPActivator(self.at, 'serial', {'3': 'wan3'}, profile_db=database)
+                self.assertEqual(restarted.pending_profiles(), {3})
+            with open(database, 'rb') as file:
+                self.assertNotIn(b'secret', file.read())
+        self.assertFalse(self.at.active)
+
+    def test_changed_authentication_is_not_cleared(self):
+        activator = DirectPDPActivator(self.at, 'serial', {'3': 'wan3'})
+        activator.auth_owned[3] = (3, 'user', 'secret')
+        with patch.object(activator, '_authentication', return_value={3: (1, 'other')}):
+            with self.assertRaisesRegex(RuntimeError, 'changed'):
+                activator._clear_authentication(3)
+        self.assertIn(3, activator.auth_owned)
+        self.assertNotIn('AT+ZGPCOAUTH=3', self.at.commands)
+
     def test_ipv6_activation_and_release(self):
         self._check_ipv6_activation()
 

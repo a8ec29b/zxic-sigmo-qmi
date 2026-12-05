@@ -270,12 +270,25 @@ class WDS:
             mux = self.bindings.get(client)
             if mux is None and (self.wda is None or self.wda.mode() != 0):
                 raise Unsupported()
-            unsupported_tlvs = set(tlvs) - {0x14, 0x19, 0x30, 0x31, 0x35}
+            unsupported_tlvs = set(tlvs) - {0x14, 0x16, 0x17, 0x18, 0x19, 0x30, 0x31, 0x35}
             if unsupported_tlvs:
                 logging.warning('unsupported WDS start TLVs: %s', sorted(unsupported_tlvs))
-                if 0x16 in unsupported_tlvs and len(tlvs[0x16]) == 1:
-                    logging.warning('WDS requested authentication mask: %s', tlvs[0x16].hex())
                 raise Unsupported()
+            authentication = None
+            if set(tlvs) & {0x16, 0x17, 0x18}:
+                if self.direct_profiles is None:
+                    raise Unsupported()
+                mask = tlvs.get(0x16, b'')
+                if len(mask) != 1:
+                    raise Malformed()
+                if mask[0] not in (1, 2, 3):
+                    raise Unsupported()
+                try:
+                    username = tlvs.get(0x17, b'').decode('ascii')
+                    password = tlvs.get(0x18, b'').decode('ascii')
+                except UnicodeDecodeError:
+                    raise Unsupported() from None
+                authentication = (mask[0], username, password)
             preference = tlvs.get(0x19)
             if preference is not None and len(preference) != 1:
                 raise Malformed()
@@ -335,6 +348,10 @@ class WDS:
                     options['cid'] = cid
                 if requested.casefold() != 'ims':
                     options['apn'] = requested
+                if authentication is not None:
+                    if requested.casefold() == 'ims':
+                        raise Unsupported()
+                    options['authentication'] = authentication
                 if family != 6:
                     options['family'] = family
                 context, address = relay.start(mux, **options)

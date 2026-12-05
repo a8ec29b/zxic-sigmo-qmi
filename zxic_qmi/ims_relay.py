@@ -84,8 +84,10 @@ class IMSRelay:
     def device(self, *args):
         return device_command(self.serial, args, timeout=5)
 
-    def start(self, mux, cid=None, family=6, apn='ims'):
+    def start(self, mux, cid=None, family=6, apn='ims', authentication=None):
         if self.shared_network and apn.casefold() != 'ims' and family == 4:
+            if authentication is not None:
+                raise RuntimeError('cannot verify authentication of shared PDP')
             return self.start_shared_ipv4(mux, cid, apn)
         contexts = active_runtime_contexts(self.at, apn)
         activated_data = False
@@ -104,9 +106,17 @@ class IMSRelay:
               hasattr(self.activator, 'acquire_data') and
               not any(context.local is not None for _, context in contexts)):
             self.check_host_address()
-            contexts = self.activator.acquire_data(apn, cid, family)
+            if authentication is not None:
+                contexts = self.activator.acquire_data(apn, cid, family, authentication=authentication)
+            else:
+                contexts = self.activator.acquire_data(apn, cid, family)
             activated_data = True
         try:
+            if not activated_data and (authentication is not None or hasattr(self.activator, 'check_authentication')):
+                check = getattr(self.activator, 'check_authentication', None)
+                if check is None:
+                    raise RuntimeError('cannot verify authentication of existing PDP')
+                check(contexts, authentication)
             prepare = getattr(self.activator, 'prepare_family', None)
             if prepare is not None and not activated_data:
                 prepare(contexts, family)
