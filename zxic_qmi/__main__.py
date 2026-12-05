@@ -69,7 +69,11 @@ def main():
         cat = CAT(uim, stk_notifications)
         uim.on_card_change = cat.card_changed
         os.makedirs(os.path.dirname(os.path.abspath(args.wms_db)), exist_ok=True)
-        wms = WMS(at, args.wms_db, uim.sms_identity, sms_notifications)
+        def observed_sms_identity():
+            snapshot = uim.event_snapshot
+            return snapshot[1] if snapshot and snapshot[0] == 7 and snapshot[1] else None
+
+        wms = WMS(at, args.wms_db, uim.sms_identity, sms_notifications, observed_sms_identity)
         voice = VoiceUSSD(at, time.monotonic) if args.experimental_ussd or config.get('experimental_ussd') is True else None
         if voice:
             at.ussd_event = voice.notifications.put

@@ -68,18 +68,26 @@ def _messages(response):
 
 
 class WMS:
-    def __init__(self, at, database=':memory:', sim_identity=None, notifications=None):
+    def __init__(self, at, database=':memory:', sim_identity=None, notifications=None, observed_identity=None):
         self.at = at
         self.sim_identity = sim_identity
+        self.observed_identity = observed_identity
         self.db = sqlite3.connect(database)
         self.db.execute('CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY AUTOINCREMENT, tag INTEGER NOT NULL, pdu BLOB NOT NULL, iccid BLOB)')
         if 'iccid' not in {column[1] for column in self.db.execute('PRAGMA table_info(messages)')}:
             self.db.execute('ALTER TABLE messages ADD COLUMN iccid BLOB')
         self.notifications = notifications if notifications is not None else queue.SimpleQueue()
-        self.at.sms_event = self.notifications.put
+        self.at.sms_event = self.receive_notification
         self.clients = set()
         self.original_cnmi = None
         self.sms_retry_at = 0
+
+    def receive_notification(self, event):
+        kind, value = event
+        if kind == 'direct':
+            identity = self.observed_identity() if self.observed_identity else None
+            event = ('direct_observed', (value, identity))
+        self.notifications.put(event)
 
     def release(self, client):
         if client not in self.clients:
@@ -114,18 +122,22 @@ class WMS:
             return result
         while not self.notifications.empty():
             kind, value = self.notifications.get()
-            if kind in ('direct', 'direct_retry'):
+            if kind in ('direct', 'direct_observed', 'direct_retry'):
                 identity = None
-                if kind == 'direct_retry':
+                if kind in ('direct_observed', 'direct_retry'):
                     value, identity = value
                 if not value or len(value) <= value[0] + 1:
                     logging.warning('invalid direct SMS PDU')
                     continue
-                if kind == 'direct':
+                if kind == 'direct_observed' and identity is not None:
                     try:
-                        identity = self._identity()
+                        if identity != self._identity():
+                            identity = None
                     except RuntimeError as error:
                         logging.warning('cannot associate received SMS with a SIM: %s', error)
+                        identity = None
+                if kind != 'direct_retry' and identity is None:
+                    logging.warning('received SMS stored without a confirmed SIM identity')
                 try:
                     index = self._store(1, value, identity)
                 except sqlite3.Error as error:

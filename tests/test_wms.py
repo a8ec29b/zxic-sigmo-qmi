@@ -53,7 +53,7 @@ class WMSTest(unittest.TestCase):
     def setUp(self):
         self.at = FakeAT()
         self.identity = b'1234567890'
-        self.wms = WMS(self.at, sim_identity=lambda: self.identity)
+        self.wms = WMS(self.at, sim_identity=lambda: self.identity, observed_identity=lambda: self.identity)
 
     def send(self, message, values):
         return response(translate(request(5, message, values), None, wms=self.wms))
@@ -83,10 +83,9 @@ class WMSTest(unittest.TestCase):
         wms = WMS(at, sim_identity=lambda: b'1234567890', notifications=at.sms_event.__self__)
         try:
             self.assertEqual(wms.process_notifications(), [])
-            self.assertEqual(wms.request(1, 0x31, {1: b'\x01'}),
-                             [(1, struct.pack('<IIB', 1, 1, 1))])
-            self.assertEqual(wms.request(1, 0x22, {1: b'\x01\x01\x00\x00\x00'}),
-                             [(1, bytes.fromhex('0106040000010203'))])
+            self.assertEqual(wms.request(1, 0x31, {1: b'\x01'}), [(1, struct.pack('<I', 0))])
+            self.assertEqual(wms.db.execute('SELECT pdu, iccid FROM messages').fetchall(),
+                             [(bytes.fromhex('00010203'), None)])
         finally:
             wms.shutdown()
 
@@ -294,6 +293,22 @@ class WMSTest(unittest.TestCase):
             self.assertEqual(self.wms.process_notifications(), [])
             self.assertEqual(self.wms.process_notifications(), [])
         self.assertEqual(self.wms.db.execute('SELECT pdu, iccid FROM messages').fetchall(), [(pdu, b'1234567890')])
+
+    def test_card_change_before_processing_keeps_message_unassigned(self):
+        self.send(1, [(0x10, b'\x01')])
+        pdu = bytes.fromhex('00010203')
+        self.at.sms_event(('direct', pdu))
+        self.identity = b'abcdefghij'
+        self.assertEqual(self.wms.process_notifications(), [])
+        self.assertEqual(self.wms.db.execute('SELECT pdu, iccid FROM messages').fetchall(), [(pdu, None)])
+
+    def test_unobserved_card_at_arrival_remains_unassigned(self):
+        self.identity = None
+        pdu = bytes.fromhex('00010203')
+        self.at.sms_event(('direct', pdu))
+        self.identity = b'1234567890'
+        self.assertEqual(self.wms.process_notifications(), [])
+        self.assertEqual(self.wms.db.execute('SELECT pdu, iccid FROM messages').fetchall(), [(pdu, None)])
 
     def test_legacy_messages_are_preserved_without_assigning_a_sim(self):
         with tempfile.TemporaryDirectory() as directory:
