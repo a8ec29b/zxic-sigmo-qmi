@@ -285,7 +285,7 @@ class IMSRelay:
     @staticmethod
     def wait_remote(remote, output):
         try:
-            remote.wait(timeout=5)
+            remote.wait(timeout=20)
         except subprocess.TimeoutExpired:
             remote.terminate()
             remote.wait(timeout=5)
@@ -333,7 +333,7 @@ class IMSRelay:
 
     def close(self):
         self.stop_event.set()
-        self.thread.join(timeout=12)
+        self.thread.join(timeout=27)
         if self.thread.is_alive():
             raise RuntimeError('IMS relay did not stop')
         if self.cleanup_error is not None:

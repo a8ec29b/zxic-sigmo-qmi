@@ -35,6 +35,7 @@ class IMSRelayTests(unittest.TestCase):
     def test_relay_exit_requires_device_cleanup_status(self):
         remote = MagicMock()
         wait_remote(remote, io.BytesIO(b'ZXIC_RELAY_CLEANUP:0\nZXIC_RELAY_STATUS:7\n'))
+        remote.wait.assert_called_once_with(timeout=20)
         for output in (b'', b'ZXIC_RELAY_STATUS:0\n',
                        b'ZXIC_RELAY_CLEANUP:1\nZXIC_RELAY_STATUS:0\n', b'ZXIC_RELAY_CLEANUP:0\n'):
             with self.subTest(output=output), self.assertRaisesRegex(RuntimeError, 'cleanup'):
