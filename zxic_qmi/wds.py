@@ -266,6 +266,8 @@ class WDS:
             unsupported_tlvs = set(tlvs) - {0x14, 0x19, 0x30, 0x31, 0x35}
             if unsupported_tlvs:
                 logging.warning('unsupported WDS start TLVs: %s', sorted(unsupported_tlvs))
+                if 0x16 in unsupported_tlvs and len(tlvs[0x16]) == 1:
+                    logging.warning('WDS requested authentication mask: %s', tlvs[0x16].hex())
                 raise Unsupported()
             preference = tlvs.get(0x19)
             if preference is not None and len(preference) != 1:
