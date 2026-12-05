@@ -42,6 +42,11 @@ def _length16(value):
     return value[2:]
 
 
+def _file_status(sw):
+    # The modem reports pending proactive commands separately through ZUPCI.
+    return b'\x90\x00' if sw[0] == 0x91 else sw
+
+
 def _ber_items(data):
     while data and data[0] != 0xFF:
         if len(data) < 2 or data[1] & 0x80 or len(data) < 2 + data[1]:
@@ -301,7 +306,7 @@ class UIM:
         match = re.search(r'\+CRSM:\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*"?([0-9a-fA-F]+)"?)?', result)
         if not match:
             raise RuntimeError('invalid CRSM response')
-        return bytes([int(match.group(1)), int(match.group(2))]), bytes.fromhex(match.group(3) or '')
+        return _file_status(bytes([int(match.group(1)), int(match.group(2))])), bytes.fromhex(match.group(3) or '')
 
     def sms_identity(self):
         with self.lock:
@@ -388,7 +393,7 @@ class UIM:
                 else:
                     matches = re.findall(r'\+CRSM:\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*"?([0-9a-fA-F]+)"?)?', response)
                     if len(matches) == len(commands):
-                        results = [(bytes((int(sw1), int(sw2))), bytes.fromhex(data)) for sw1, sw2, data in matches]
+                        results = [(_file_status(bytes((int(sw1), int(sw2)))), bytes.fromhex(data)) for sw1, sw2, data in matches]
             if not results:
                 results = [self.crsm(178, 0x2F00, record, 4, size) for record in records]
             for sw, data in results:
@@ -441,7 +446,7 @@ class UIM:
 
             def apdu(command):
                 response = self.send({0x10: bytes([channel]), 0x02: struct.pack('<H', len(command)) + command})[0][1][2:]
-                return response[-2:], response[:-2]
+                return _file_status(response[-2:]), response[:-2]
 
             def read(command, current_id, p1, p2, p3, data=None):
                 nonlocal selected_id, selected_fcp

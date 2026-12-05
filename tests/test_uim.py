@@ -53,6 +53,26 @@ class FakeAT:
 
 
 class UIMTest(unittest.TestCase):
+    def test_proactive_status_keeps_directory_and_file_data(self):
+        class PendingAT(FakeAT):
+            def at(self, command):
+                self.commands.append(command)
+                if command == 'AT+CRSM=192,12032,0,0,15':
+                    return '+CRSM: 145,69,"620782054221000D02"\r\nOK\r\n'
+                if ';' in command:
+                    return '+CRSM: 145,69,"610A4F08A000000087100201FF"\r\n+CRSM: 144,0,"FFFFFFFFFFFFFFFFFFFFFFFFFF"\r\nOK\r\n'
+                if command == 'AT+CRSM=176,12258,0,0,10':
+                    return '+CRSM: 145,69,"01020304050607080910"\r\nOK\r\n'
+                raise AssertionError(command)
+
+        uim = UIM(PendingAT())
+        self.assertEqual(uim.usim_applications(), [bytes.fromhex('A000000087100201')])
+        tlvs = [(1, b'\x00\x00'), (2, bytes.fromhex('E22F02003F')), (3, bytes.fromhex('00000A00'))]
+        values = decode_response(translate(request(0x20, tlvs), uim))[2]
+        self.assertEqual(values[0x10], b'\x90\x00')
+        self.assertEqual(values[0x11], bytes.fromhex('0A0001020304050607080910'))
+        uim.shutdown()
+
     def test_directory_records_are_read_together_or_individually_on_rejection(self):
         aid = bytes.fromhex('A000000087100201')
         class DirectoryAT(FakeAT):
