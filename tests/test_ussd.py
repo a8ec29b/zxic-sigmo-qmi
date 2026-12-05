@@ -176,6 +176,19 @@ class VoiceUSSDTest(unittest.TestCase):
         self.assertEqual(self.voice.poll(), [])
         self.assertTrue(self.voice.uncertain)
 
+    def test_releasing_client_discards_queued_reply_and_its_indications(self):
+        self.voice.request(self.req(3, {0x16: b'\1'}, client=1))
+        self.voice.request(self.req(3, {0x16: b'\1'}, client=2))
+        self.voice.request(self.req(0x3a, {1: b'\1\5*123#'}, client=1))
+        self.voice.event(0x3d)
+        self.voice.request(self.req(0x3c, client=1))
+        self.voice.release(1)
+        self.voice.request(self.req(3, {0x16: b'\1'}, client=1))
+        frames = self.voice.poll()
+        self.assertEqual(len(frames), 1)
+        self.assertEqual(frames[0][5], 2)
+        self.assertEqual(frames[0][9:11], b'\x3d\x00')
+
     def test_only_owner_can_answer_or_cancel_an_interactive_session(self):
         self.voice.request(self.req(0x3a, {1: b'\1\5*123#'}))
         self.voice.notifications.put('+CUSD: 1,"Choose",15')

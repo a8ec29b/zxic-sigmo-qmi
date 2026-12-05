@@ -134,6 +134,7 @@ class VoiceUSSD:
 
     def release(self, client):
         self.clients.discard(client)
+        self.out = [frame for frame in self.out if frame[5] != client]
         if self.owner == client:
             self.pending = self.deadline = None
             self.waiting = False
