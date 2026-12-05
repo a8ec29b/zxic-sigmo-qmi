@@ -1,4 +1,4 @@
-"""Experimental direct AT activation for IPv4 PDP contexts."""
+"""Experimental direct AT activation for PDP contexts."""
 import csv
 from contextlib import contextmanager
 import ipaddress
@@ -9,6 +9,7 @@ import subprocess
 import time
 
 from .ims_activate import IMSActivator, shared_default_route
+from .ipv6_ra import address_from_prefix, discover_prefix
 from .pdp import active_runtime_contexts, context_activity, context_definitions
 from .usb_at import ATCommandError
 
@@ -29,6 +30,7 @@ class DirectPDPActivator(IMSActivator):
             raise ValueError('invalid direct PDP IPv4 prefix')
         self.pending = set()
         self.configured = {}
+        self.ipv6_owned = {}
         self.create_profiles = create_profiles
         self.profile_db = profile_db
 
@@ -93,9 +95,9 @@ class DirectPDPActivator(IMSActivator):
         raise RuntimeError('direct IMS activation is not implemented')
 
     def acquire_ims(self, cid, family):
-        if family not in (None, 4):
-            raise RuntimeError('direct IMS activation supports IPv4 only')
-        return self._acquire_ipv4('ims', cid, allow_create=False)
+        if family not in (None, 4, 6):
+            raise RuntimeError('unsupported direct IMS address family')
+        return self._acquire('ims', cid, family, allow_create=False)
 
     def create_profile(self, apn, pdp_type, name=''):
         if not self.create_profiles:
@@ -205,15 +207,18 @@ class DirectPDPActivator(IMSActivator):
         self._finish_profile_change(cid)
 
     def acquire_data(self, apn, cid=None, family=None):
-        if family != 4 or not apn or apn.casefold() == 'ims':
-            raise RuntimeError('direct PDP activation supports IPv4 data only')
-        return self._acquire_ipv4(apn, cid, allow_create=self.create_profiles)
+        if family not in (4, 6) or not apn or apn.casefold() == 'ims':
+            raise RuntimeError('direct PDP requires an IPv4 or IPv6 data family')
+        return self._acquire(apn, cid, family, allow_create=self.create_profiles)
 
-    def _acquire_ipv4(self, apn, cid, allow_create):
+    def _acquire(self, apn, cid, family, allow_create):
         existing = context_definitions(self.at.at('AT+CGDCONT?'))
         definitions = [item for item in existing
                        if item.apn.casefold() == apn.casefold() and item.cid in self.interfaces
-                       and (cid is None or item.cid == cid) and item.pdp_type in ('IP', 'IPV4V6')]
+                       and (cid is None or item.cid == cid)
+                       and item.pdp_type in (('IP', 'IPV4V6') if family == 4 else
+                                             ('IPV6', 'IPV4V6') if family == 6 else
+                                             ('IP', 'IPV6', 'IPV4V6'))]
         create = False
         if not definitions and allow_create and cid is None:
             if not re.fullmatch(r'[A-Za-z0-9.-]{1,100}', apn):
@@ -263,11 +268,17 @@ class DirectPDPActivator(IMSActivator):
         deadline = time.monotonic() + 15
         try:
             while True:
-                contexts = [(item, context) for item, context in active_runtime_contexts(self.at, apn)
-                            if item.cid == target and isinstance(context.local, ipaddress.IPv4Address)]
+                runtime = [(item, context) for item, context in active_runtime_contexts(self.at, apn)
+                           if item.cid == target and context.local is not None]
+                available = {context.local.version for _, context in runtime}
+                selected = family if family is not None else next((v for v in (6, 4) if v in available), None)
+                contexts = [(item, context) for item, context in runtime if context.local.version == selected]
                 if len(contexts) == 1:
+                    family = selected
                     break
                 if time.monotonic() >= deadline:
+                    logging.warning('direct PDP %d requested family %s; available address families: %s',
+                                    target, family, sorted(available))
                     raise RuntimeError('direct PDP activation result is not confirmed')
                 time.sleep(1)
         except (OSError, RuntimeError, ValueError) as error:
@@ -280,9 +291,22 @@ class DirectPDPActivator(IMSActivator):
         self.created[target] = self.identity(contexts)
         self.configured[target] = (interface, address)
         try:
-            self.device('ip', 'addr', 'add', f'{address}/{self.prefix}', 'dev', interface)
-            self.device('ip', 'link', 'set', interface, 'up')
-        except (OSError, subprocess.SubprocessError):
+            if family == 4:
+                self.device('ip', 'addr', 'add', f'{address}/{self.prefix}', 'dev', interface)
+                self.device('ip', 'link', 'set', interface, 'up')
+            else:
+                if not address.is_link_local:
+                    raise RuntimeError('direct IPv6 PDP did not provide a link-local identifier')
+                link_address = ipaddress.IPv6Interface(f'{address}/64')
+                self.ipv6_owned[target] = {link_address}
+                self.device('ip', 'link', 'set', interface, 'up')
+                self.device('ip', '-6', 'addr', 'add', str(link_address), 'dev', interface)
+                prefix = discover_prefix(self.serial, interface, address)
+                global_address = address_from_prefix(prefix, address)
+                self.ipv6_owned[target].add(global_address)
+                self.configured[target] = (interface, global_address.ip)
+                self.device('ip', '-6', 'addr', 'add', str(global_address), 'dev', interface)
+        except (OSError, subprocess.SubprocessError, RuntimeError, ValueError):
             self.release_reservation_safely(target, contexts)
             raise
         self.pending.remove(target)
@@ -350,10 +374,17 @@ class DirectPDPActivator(IMSActivator):
         addresses = self.device('ip', '-o', 'addr', 'show', 'dev', interface)
         ipv4 = re.findall(r'\binet\s+(\S+)', addresses)
         ipv6 = re.findall(r'\binet6\s+(\S+)', addresses)
-        if ipv4 not in ([], [f'{address}/{self.prefix}']) or any(not ipaddress.IPv6Interface(a).ip.is_link_local for a in ipv6):
+        owned6 = self.ipv6_owned.get(cid, set())
+        expected4 = [f'{address}/{self.prefix}'] if address.version == 4 else []
+        if (ipv4 not in ([], expected4) or
+                any(not ipaddress.IPv6Interface(a).ip.is_link_local and
+                    ipaddress.IPv6Interface(a) not in owned6 for a in ipv6)):
             raise RuntimeError('direct PDP interface addresses changed')
         if ipv4:
-            self.device('ip', 'addr', 'del', f'{address}/{self.prefix}', 'dev', interface)
+            self.device('ip', 'addr', 'del', expected4[0], 'dev', interface)
+        for owned in owned6:
+            if str(owned) in ipv6:
+                self.device('ip', '-6', 'addr', 'del', str(owned), 'dev', interface)
         link = self.device('ip', '-o', 'link', 'show', interface)
         match = re.search(r'<([^>]*)>', link)
         if not match:
@@ -365,6 +396,7 @@ class DirectPDPActivator(IMSActivator):
             if context_activity(self.at.at('AT+CGACT?')).get(cid) is not False:
                 raise RuntimeError('direct PDP deactivation was not confirmed')
         del self.configured[cid]
+        self.ipv6_owned.pop(cid, None)
         del self.created[cid]
         self._finish_profile_change(cid)
         print(f'Direct PDP {cid} and interface {interface} released.', flush=True)

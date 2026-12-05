@@ -70,6 +70,56 @@ class DirectPDPTest(unittest.TestCase):
         self.assertEqual(self.activator.created, {})
         self.assertNotIn('AT+CGDCONT=3', self.at.commands)
 
+    def test_ipv6_activation_and_release(self):
+        self._check_ipv6_activation()
+
+    def test_ipv6_discovery_failure_releases_owned_pdp(self):
+        self._check_ipv6_activation(fail=True)
+
+    def test_ims_unspecified_family_uses_available_ipv6(self):
+        self._check_ipv6_activation(ims=True)
+
+    def test_ipv6_address_timeout_after_success_is_cleaned(self):
+        self._check_ipv6_activation(fail='address')
+
+    def _check_ipv6_activation(self, fail=False, ims=False):
+        original = self.at.at
+        addresses = set()
+        def at(command, timeout=None):
+            if command == 'AT+CGCONTRDP=3':
+                return '+CGCONTRDP: 3,6,"' + ('ims' if ims else 'cmhk') + '","fe80::1234",,"2409:8034:2000::4"\r\nOK'
+            result = original(command, timeout)
+            return result.replace('cmhk', 'ims') if ims else result
+        def device(*args):
+            if args == ('ip', '-o', 'addr', 'show', 'dev', 'wan3'):
+                return '\n'.join(f'7: wan3 inet6 {a} scope global' for a in addresses)
+            if args[:4] == ('ip', '-6', 'addr', 'add'):
+                addresses.add(args[4])
+                if fail == 'address' and args[4].startswith('2409:'):
+                    raise TimeoutError('address add result lost')
+                return ''
+            if args[:4] == ('ip', '-6', 'addr', 'del'):
+                addresses.remove(args[4]); return ''
+            return self.device(*args)
+        result = ipaddress.IPv6Network('2409:8934:4c8:104::/64')
+        probe = RuntimeError('no RA') if fail is True else result
+        with patch.object(self.at, 'at', side_effect=at), \
+             patch.object(self.activator, 'device', side_effect=device), \
+             patch('zxic_qmi.direct_pdp.discover_prefix', side_effect=probe if fail is True else None,
+                   return_value=None if fail is True else probe):
+            if fail:
+                with self.assertRaisesRegex((RuntimeError, TimeoutError), 'no RA|result lost'):
+                    self.activator.acquire_data('cmhk', family=6)
+            else:
+                contexts = (self.activator.acquire_ims(3, None) if ims else
+                            self.activator.acquire_data('cmhk', family=6))
+                self.assertEqual(contexts[0][1].local, ipaddress.IPv6Address('fe80::1234'))
+                self.assertIn('2409:8934:4c8:104::1234/126', addresses)
+                self.activator.release(3, 'wan3', ipaddress.IPv6Address('2409:8934:4c8:104::1234'))
+        self.assertFalse(self.at.active or self.up or addresses)
+        self.assertEqual(self.activator.created, {})
+        self.assertEqual(self.activator.ipv6_owned, {})
+
     def test_active_context_remains_reserved_across_restart_until_release(self):
         original = self.at.at
         self.at.at = lambda command, timeout=None: ('+CGSN: 123456789012345\r\nOK' if command == 'AT+CGSN'
@@ -96,8 +146,8 @@ class DirectPDPTest(unittest.TestCase):
             self.activator.release(3, 'wan3', contexts[0][1].local)
         self.assertFalse(self.at.active or self.address or self.up)
         self.assertFalse(any(command.startswith('AT+CGDCONT=') for command in self.at.commands))
-        with self.assertRaisesRegex(RuntimeError, 'IPv4 only'):
-            self.activator.acquire_ims(3, 6)
+        with self.assertRaisesRegex(RuntimeError, 'unsupported direct IMS'):
+            self.activator.acquire_ims(3, 5)
 
     def test_shutdown_retry_skips_attached_then_releases_unattached(self):
         with patch.object(self.activator, 'device', side_effect=self.device):
@@ -253,7 +303,7 @@ class DirectPDPTest(unittest.TestCase):
 
     def test_rejects_unmapped_or_unsupported_requests(self):
         with self.assertRaises(RuntimeError):
-            self.activator.acquire_data('cmhk', family=6)
+            self.activator.acquire_data('cmhk', family=5)
         with self.assertRaises(RuntimeError):
             self.activator.acquire_data('other', family=4)
         with self.assertRaises(ValueError):
