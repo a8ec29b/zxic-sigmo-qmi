@@ -14,6 +14,16 @@ def device_output(output, mtu='1400'):
 
 
 class IMSRelayTests(unittest.TestCase):
+    def test_missing_host_address_does_not_activate_pdp(self):
+        activator = MagicMock()
+        relay = IMSRelay(MagicMock(), 'serial', '192.0.2.1', '192.0.2.2', 1234, activator=activator)
+        with (patch('zxic_qmi.ims_relay.active_runtime_contexts', return_value=[]),
+              patch('zxic_qmi.ims_relay.socket.socket') as sock):
+            sock.return_value.__enter__.return_value.bind.side_effect = OSError('address unavailable')
+            with self.assertRaisesRegex(RuntimeError, 'host address 192.0.2.1 is unavailable'):
+                relay.start(1, family=4, apn='cmnet')
+        activator.acquire_data.assert_not_called()
+
     def test_shared_network_collision_detection_ignores_default_routes(self):
         network = ipaddress.IPv4Network('198.18.0.0/30')
         self.assertFalse(network_in_routes(network, 'default via 192.0.2.1\n192.0.2.0/24 dev eth0'))
@@ -93,6 +103,7 @@ class IMSRelayTests(unittest.TestCase):
                 return SimpleNamespace(stdout='')
             return device_output(proc)(args, **kwargs)
         with (patch('zxic_qmi.ims_relay.active_runtime_contexts', side_effect=[[], [(definition, ipv6)]]),
+              patch.object(relay, 'check_host_address'),
               patch('zxic_qmi.ims_relay.subprocess.run', side_effect=command),
               patch.object(relay, 'start_transport', return_value=(ipv6, 'started'))):
             self.assertEqual(relay.start(1, family=6, apn='cmhk'), (ipv6, 'started'))
@@ -108,6 +119,7 @@ class IMSRelayTests(unittest.TestCase):
         activator.acquire_data.return_value = contexts
         relay = IMSRelay(MagicMock(), 'serial', '192.0.2.1', '192.0.2.2', 1234, activator=activator)
         with (patch('zxic_qmi.ims_relay.active_runtime_contexts', return_value=[]),
+              patch.object(relay, 'check_host_address'),
               patch('zxic_qmi.ims_relay.subprocess.run', return_value=SimpleNamespace(stdout='')),
               patch('zxic_qmi.ims_relay.time.monotonic', side_effect=[0, 11])):
             with self.assertRaisesRegex(RuntimeError, 'cannot uniquely match'):
@@ -121,6 +133,7 @@ class IMSRelayTests(unittest.TestCase):
         activator.acquire_data.return_value = contexts
         relay = IMSRelay(MagicMock(), 'serial', '192.0.2.1', '192.0.2.2', 1234, activator=activator)
         with (patch('zxic_qmi.ims_relay.active_runtime_contexts', return_value=[]),
+              patch.object(relay, 'check_host_address'),
               patch('zxic_qmi.ims_relay.subprocess.run', side_effect=OSError('ADB unavailable'))):
             with self.assertRaisesRegex(OSError, 'ADB unavailable'):
                 relay.start(1, family=4, apn='cmhk')
@@ -133,6 +146,7 @@ class IMSRelayTests(unittest.TestCase):
         activator.acquire_ims.return_value = contexts
         relay = IMSRelay(MagicMock(), 'serial', '192.0.2.1', '192.0.2.2', 1234, activator=activator)
         with (patch('zxic_qmi.ims_relay.active_runtime_contexts', return_value=[]),
+              patch.object(relay, 'check_host_address'),
               patch('zxic_qmi.ims_relay.subprocess.run', side_effect=OSError('ADB unavailable'))):
             with self.assertRaisesRegex(OSError, 'ADB unavailable'):
                 relay.start(1, cid=2, family=4)

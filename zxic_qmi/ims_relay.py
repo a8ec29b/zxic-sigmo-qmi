@@ -86,6 +86,7 @@ class IMSRelay:
             contexts = [(definition, context) for definition, context in contexts if definition.cid == cid]
         if (self.activator is not None and apn.casefold() == 'ims' and
                 not any(context.local is not None for _, context in contexts)):
+            self.check_host_address()
             direct_ims = getattr(self.activator, 'acquire_ims', None)
             if direct_ims is not None:
                 contexts = direct_ims(cid, family)
@@ -95,6 +96,7 @@ class IMSRelay:
         elif (self.activator is not None and apn.casefold() != 'ims' and
               hasattr(self.activator, 'acquire_data') and
               not any(context.local is not None for _, context in contexts)):
+            self.check_host_address()
             contexts = self.activator.acquire_data(apn, cid, family)
             activated_data = True
         try:
@@ -167,6 +169,13 @@ class IMSRelay:
             self.start_cleanup_complete = True
             raise
         return self.start_transport(mux, False)
+
+    def check_host_address(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            try:
+                probe.bind((self.host, 0))
+            except OSError as error:
+                raise RuntimeError(f'relay host address {self.host} is unavailable') from error
 
     def start_shared_ipv4(self, mux, cid, apn):
         for command in (['ip', '-4', 'route', 'show', 'table', 'all'],
