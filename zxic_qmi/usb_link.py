@@ -75,7 +75,11 @@ class USBLink:
             nm = self.run(['nmcli', '-g', 'GENERAL.NM-MANAGED,GENERAL.CON-UUID', 'device', 'show', self.interface]).splitlines()
             if len(nm) < 2 or nm[0] != 'yes':
                 raise RuntimeError('USB network device is not managed by NetworkManager')
-            self.previous_profile = nm[1] if nm[1] not in ('', '--') else None
+            current = nm[1] if nm[1] not in ('', '--') else None
+            if self.profile and current not in (None, self.profile):
+                raise RuntimeError('USB network connection changed since relay setup')
+            if not self.profile:
+                self.previous_profile = current
         if str(self.peer) not in addresses:
             self.device_run('ip', 'addr', 'add', str(self.peer), 'dev', self.bridge)
             self.added_address = True
@@ -89,11 +93,12 @@ class USBLink:
             self.device_run('ip', 'link', 'set', self.bridge, 'up')
             self.bridge_was_down = True
         if not existing:
-            self.profile = str(uuid.uuid4())
-            self.run(['nmcli', 'connection', 'add', 'type', 'ethernet', 'ifname', self.interface,
-                      'con-name', f'zxic-relay-{self.profile}', 'autoconnect', 'no', 'save', 'no',
-                      'ipv4.method', 'manual', 'ipv4.addresses', str(self.host), 'ipv4.never-default', 'yes',
-                      'ipv6.method', 'disabled', 'connection.uuid', self.profile])
+            if not self.profile:
+                self.profile = str(uuid.uuid4())
+                self.run(['nmcli', 'connection', 'add', 'type', 'ethernet', 'ifname', self.interface,
+                          'con-name', f'zxic-relay-{self.profile}', 'autoconnect', 'no', 'save', 'no',
+                          'ipv4.method', 'manual', 'ipv4.addresses', str(self.host), 'ipv4.never-default', 'yes',
+                          'ipv6.method', 'disabled', 'connection.uuid', self.profile])
             self.run(['nmcli', 'connection', 'up', 'uuid', self.profile, 'ifname', self.interface])
 
     def close(self):

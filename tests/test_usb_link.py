@@ -78,6 +78,43 @@ class USBLinkTest(unittest.TestCase):
                 pass
         self.assertNotIn(['nmcli', 'connection', 'up', 'uuid', 'old-profile', 'ifname', 'usb0'], self.commands)
 
+    def test_missing_address_reuses_owned_connection(self):
+        self.addresses = []
+        with patch.object(self.link, 'run', side_effect=self.run_command), \
+             patch.object(self.link, 'device_run', side_effect=self.device_command), \
+             patch('zxic_qmi.usb_link.uuid.uuid4', return_value='new-profile'):
+            with self.link:
+                self.previous = 'new-profile'
+                self.link.setup()
+                adds = [c for c in self.commands if c[:3] == ['nmcli', 'connection', 'add']]
+                self.assertEqual(len(adds), 1)
+                self.assertEqual(self.link.previous_profile, 'old-profile')
+                self.assertEqual(self.commands.count(
+                    ['nmcli', 'connection', 'up', 'uuid', 'new-profile', 'ifname', 'usb0']), 2)
+
+    def test_missing_address_does_not_replace_new_connection(self):
+        self.addresses = []
+        with patch.object(self.link, 'run', side_effect=self.run_command), \
+             patch.object(self.link, 'device_run', side_effect=self.device_command), \
+             patch('zxic_qmi.usb_link.uuid.uuid4', return_value='new-profile'):
+            with self.link:
+                self.previous = 'user-profile'
+                with self.assertRaisesRegex(RuntimeError, 'connection changed'):
+                    self.link.setup()
+
+    def test_device_bridge_is_repaired_on_next_setup(self):
+        with patch.object(self.link, 'run', side_effect=self.run_command), \
+             patch.object(self.link, 'device_run', side_effect=self.device_command):
+            with self.link:
+                self.device_address = ''
+                self.port = '14: usblan0: <BROADCAST> state DOWN'
+                self.link.setup()
+                self.assertIn(['ip', 'addr', 'add', '192.168.0.1/24', 'dev', 'br0'], self.commands)
+                self.assertIn(['ip', 'link', 'set', 'usblan0', 'master', 'br0'], self.commands)
+                self.assertIn(['ip', 'link', 'set', 'usblan0', 'up'], self.commands)
+            self.assertIn(['ip', 'addr', 'del', '192.168.0.1/24', 'dev', 'br0'], self.commands)
+            self.assertIn(['ip', 'link', 'set', 'usblan0', 'nomaster'], self.commands)
+
     def test_other_bridge_is_not_modified(self):
         self.port = '14: usblan0: <UP> master other0 state UP'
         with patch.object(self.link, 'run', side_effect=self.run_command), \
