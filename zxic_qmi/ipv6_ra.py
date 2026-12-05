@@ -53,21 +53,21 @@ def discover_prefix(serial, interface, identifier):
     from pathlib import Path
     import re
     import subprocess
+    from .adb_shell import device_command
 
     if not re.fullmatch(r'wan[1-9][0-9]*', interface) or not identifier.is_link_local:
         raise ValueError('expected a mapped WAN and link-local IPv6 identifier')
     suffix = '-' + interface
     remote = '/tmp/zxic-ipv6-ra-probe' + suffix
-    adb = ['adb', '-s', serial]
     deploy = Path(__file__).resolve().parent.parent / 'scripts' / 'deploy-ipv6-ra-probe.sh'
     try:
         subprocess.run([str(deploy), serial, suffix], check=True, timeout=30, stdout=subprocess.DEVNULL)
-        result = subprocess.run(adb + ['shell', remote, interface, identifier.packed.hex()], check=True,
-                                capture_output=True, text=True, timeout=15)
-        prefixes = {prefix for line in result.stdout.splitlines()
+        device_command(serial, ('chmod', '755', remote), timeout=5)
+        result = device_command(serial, (remote, interface, identifier.packed.hex()), timeout=15)
+        prefixes = {prefix for line in result.splitlines()
                     if (prefix := slaac_prefix(bytes.fromhex(line))) is not None}
         if len(prefixes) != 1:
             raise RuntimeError('cannot identify a unique IPv6 router advertisement prefix')
         return prefixes.pop()
     finally:
-        subprocess.run(adb + ['shell', 'rm', '-f', remote], check=True, timeout=5)
+        device_command(serial, ('rm', '-f', remote), timeout=5)

@@ -1,4 +1,5 @@
 import ipaddress
+import subprocess
 import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -14,6 +15,14 @@ def device_output(output, mtu='1400'):
 
 
 class IMSRelayTests(unittest.TestCase):
+    def setUp(self):
+        def device(serial, args, timeout):
+            return subprocess.run(['adb', '-s', serial, 'shell', *args], check=True,
+                                  capture_output=True, text=True, timeout=timeout).stdout
+        patcher = patch('zxic_qmi.ims_relay.device_command', side_effect=device)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_missing_host_address_does_not_activate_pdp(self):
         activator = MagicMock()
         relay = IMSRelay(MagicMock(), 'serial', '192.0.2.1', '192.0.2.2', 1234, activator=activator)

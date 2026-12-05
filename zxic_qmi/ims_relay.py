@@ -8,6 +8,7 @@ import subprocess
 import threading
 import time
 
+from .adb_shell import device_command
 from .l3_relay import Heartbeat, handshake
 from .qmap_router import QmapRouterPool
 from .pdp import active_runtime_contexts, ipv4_interface, ipv6_default_interfaces, ipv6_interfaces
@@ -77,6 +78,9 @@ class IMSRelay:
         self.stop_event = threading.Event()
         self.start_cleanup_complete = False
 
+    def device(self, *args):
+        return device_command(self.serial, args, timeout=5)
+
     def start(self, mux, cid=None, family=6, apn='ims'):
         if self.shared_network and apn.casefold() != 'ims' and family == 4:
             return self.start_shared_ipv4(mux, cid, apn)
@@ -115,8 +119,7 @@ class IMSRelay:
                 if candidate == 6:
                     deadline = time.monotonic() + 10 if activated_data else None
                     while True:
-                        proc = subprocess.run(self.adb + ['shell', 'cat', '/proc/net/if_inet6'], check=True,
-                                              capture_output=True, text=True, timeout=5).stdout
+                        proc = self.device('cat', '/proc/net/if_inet6')
                         names = {line.split()[-1] for line in proc.splitlines() if line.split()}
                         matches = [(definition, context, name, address)
                                    for definition, context in contexts for name in names
@@ -125,10 +128,8 @@ class IMSRelay:
                             break
                         time.sleep(1)
                 else:
-                    addresses = subprocess.run(self.adb + ['shell', 'ip', '-o', '-4', 'addr', 'show'],
-                                               check=True, capture_output=True, text=True, timeout=5).stdout
-                    routes = subprocess.run(self.adb + ['shell', 'cat', '/proc/net/route'],
-                                            check=True, capture_output=True, text=True, timeout=5).stdout
+                    addresses = self.device('ip', '-o', '-4', 'addr', 'show')
+                    routes = self.device('cat', '/proc/net/route')
                     matches = [(definition, context, name, address)
                                for definition, context in contexts
                                if (match := ipv4_interface(context, addresses, routes)) is not None
@@ -156,12 +157,10 @@ class IMSRelay:
                          other.local.packed[8:] == self.local.ip.packed[8:])) for _, other in all_contexts):
                     raise RuntimeError('PDP address also belongs to another active PDP')
             if self.local.version == 6 and apn.casefold() != 'ims':
-                routes = subprocess.run(self.adb + ['shell', 'cat', '/proc/net/ipv6_route'],
-                                        check=True, capture_output=True, text=True, timeout=5).stdout
+                routes = self.device('cat', '/proc/net/ipv6_route')
                 if interface in ipv6_default_interfaces(routes):
                     raise RuntimeError('PDP interface carries a default IPv6 route')
-            mtu = subprocess.run(self.adb + ['shell', 'cat', f'/sys/class/net/{interface}/mtu'],
-                                 check=True, capture_output=True, text=True, timeout=5).stdout.strip()
+            mtu = self.device('cat', f'/sys/class/net/{interface}/mtu').strip()
             self.mtu = min(int(mtu), 1400)
             if self.mtu < (1280 if self.local.version == 6 else 576):
                 raise RuntimeError('PDP interface MTU is too small for the IP family')
@@ -178,9 +177,10 @@ class IMSRelay:
                 raise RuntimeError(f'relay host address {self.host} is unavailable') from error
 
     def start_shared_ipv4(self, mux, cid, apn):
-        for command in (['ip', '-4', 'route', 'show', 'table', 'all'],
-                        self.adb + ['shell', 'ip', '-4', 'route', 'show', 'table', 'all']):
-            routes = subprocess.run(command, check=True, capture_output=True, text=True, timeout=5).stdout
+        host_routes = subprocess.run(['ip', '-4', 'route', 'show', 'table', 'all'],
+                                     check=True, capture_output=True, text=True, timeout=5).stdout
+        device_routes = self.device('ip', '-4', 'route', 'show', 'table', 'all')
+        for routes in (host_routes, device_routes):
             if network_in_routes(self.shared_network, routes):
                 raise RuntimeError('shared IPv4 network conflicts with an existing route')
         contexts = [(definition, context) for definition, context in active_runtime_contexts(self.at, apn)
@@ -188,16 +188,13 @@ class IMSRelay:
         if len(contexts) != 1:
             raise RuntimeError('expected one active IPv4 PDP for shared relay')
         definition, context = contexts[0]
-        addresses = subprocess.run(self.adb + ['shell', 'ip', '-o', '-4', 'addr', 'show'], check=True,
-                                   capture_output=True, text=True, timeout=5).stdout
-        routes = subprocess.run(self.adb + ['shell', 'cat', '/proc/net/route'], check=True,
-                                capture_output=True, text=True, timeout=5).stdout
+        addresses = self.device('ip', '-o', '-4', 'addr', 'show')
+        routes = self.device('cat', '/proc/net/route')
         match = ipv4_interface(context, addresses, routes, allow_default=True)
         if match is None:
             raise RuntimeError('cannot uniquely match shared PDP to device interface')
         self.interface, _ = match
-        self.mtu = min(int(subprocess.run(self.adb + ['shell', 'cat', f'/sys/class/net/{self.interface}/mtu'],
-                                          check=True, capture_output=True, text=True, timeout=5).stdout), 1400)
+        self.mtu = min(int(self.device('cat', f'/sys/class/net/{self.interface}/mtu')), 1400)
         if self.mtu < 576:
             raise RuntimeError('PDP interface MTU is too small for IPv4')
         self.context, self.cid = context, definition.cid
@@ -221,6 +218,9 @@ class IMSRelay:
             deploy = Path(__file__).resolve().parent.parent / 'scripts' / ('deploy-tun-relay.sh' if shared else 'deploy-ims-relay.sh')
             subprocess.run([str(deploy), self.serial, suffix], check=True, timeout=30,
                            stdout=subprocess.DEVNULL)
+            stem = 'tun-relay' if shared else 'ipv6-relay'
+            self.device('chmod', '755', f'/tmp/zxic-{stem}-arm{suffix}',
+                        f'/tmp/zxic-{stem}-run{suffix}.sh')
             if shared:
                 args = [f'/tmp/zxic-tun-relay-run{suffix}.sh', f'/tmp/zxic-tun-relay-arm{suffix}',
                         f'zxic{self.port}', self.interface, self.peer, str(self.port), self.host,

@@ -1,7 +1,6 @@
 import ipaddress
 import unittest
 from unittest.mock import patch
-from types import SimpleNamespace
 
 from zxic_qmi.ipv6_ra import address_from_prefix, discover_prefix, slaac_prefix
 
@@ -28,20 +27,29 @@ class RouterAdvertisementTests(unittest.TestCase):
         altered[-1] ^= 1
         self.assertIsNone(slaac_prefix(bytes(altered)))
 
+    @patch('zxic_qmi.adb_shell.device_command')
     @patch('subprocess.run')
-    def test_discovery_validates_frame_and_removes_probe(self, run):
-        run.side_effect = [None, SimpleNamespace(stdout=FRAME.hex() + '\n'), None]
+    def test_discovery_validates_frame_and_removes_probe(self, run, device):
+        device.side_effect = ['', FRAME.hex() + '\n', '']
         prefix = discover_prefix('serial', 'wan3', ipaddress.IPv6Address('fe80::1234'))
         self.assertEqual(prefix, ipaddress.IPv6Network('2409:8934:4c8:104::/64'))
-        self.assertEqual(run.call_args.args[0], ['adb', '-s', 'serial', 'shell', 'rm', '-f',
-                                               '/tmp/zxic-ipv6-ra-probe-wan3'])
+        device.assert_any_call('serial', ('rm', '-f', '/tmp/zxic-ipv6-ra-probe-wan3'), timeout=5)
 
+    @patch('zxic_qmi.adb_shell.device_command')
     @patch('subprocess.run')
-    def test_discovery_cleans_up_when_no_prefix_arrives(self, run):
-        run.side_effect = [None, SimpleNamespace(stdout=''), None]
+    def test_discovery_cleans_up_when_no_prefix_arrives(self, run, device):
+        device.side_effect = ['', '', '']
         with self.assertRaisesRegex(RuntimeError, 'unique IPv6'):
             discover_prefix('serial', 'wan3', ipaddress.IPv6Address('fe80::1234'))
-        self.assertEqual(run.call_count, 3)
+        self.assertEqual(device.call_count, 3)
+
+    @patch('zxic_qmi.adb_shell.device_command')
+    @patch('subprocess.run')
+    def test_discovery_propagates_device_probe_failure_and_cleans_up(self, run, device):
+        device.side_effect = ['', RuntimeError('device probe failed'), '']
+        with self.assertRaisesRegex(RuntimeError, 'device probe failed'):
+            discover_prefix('serial', 'wan3', ipaddress.IPv6Address('fe80::1234'))
+        device.assert_any_call('serial', ('rm', '-f', '/tmp/zxic-ipv6-ra-probe-wan3'), timeout=5)
 
     def test_rejects_wrong_hop_limit(self):
         altered = bytearray(FRAME)
