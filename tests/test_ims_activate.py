@@ -152,6 +152,33 @@ class IMSActivatorTests(unittest.TestCase):
         self.assertIn(2, activator.created)
         self.assertEqual(self.at.active, 1)
 
+    def test_uncertain_release_is_not_repeated_and_can_be_reconciled(self):
+        activator = IMSActivator(self.at, 'device', release_on_stop=True)
+        self.at.active = 1
+        activator.created[2] = activator.identity(self.contexts)
+        original = self.at.at
+        calls = []
+
+        def at(command, **kwargs):
+            if command == 'AT+ZPDPDEACT=2':
+                calls.append(command)
+                raise RuntimeError('timeout')
+            return original(command)
+
+        self.at.at = at
+        with (patch('zxic_qmi.ims_activate.active_runtime_contexts', return_value=self.contexts),
+              patch('zxic_qmi.ims_activate.device_command', return_value='')):
+            with self.assertRaisesRegex(RuntimeError, 'timeout'):
+                activator.release(2, 'wan2', self.address)
+            self.assertIn(2, activator.created)
+            with self.assertRaisesRegex(RuntimeError, 'outcome is not confirmed'):
+                activator.release(2, 'wan2', self.address)
+            self.at.active = 0
+            activator.release(2, 'wan2', self.address)
+        self.assertEqual(len(calls), 1)
+        self.assertNotIn(2, activator.created)
+        self.assertNotIn(2, activator.release_attempted)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -49,6 +49,7 @@ class IMSActivator:
         self.attempted = False
         self.release_on_stop = release_on_stop
         self.created = {}
+        self.release_attempted = set()
 
     def acquire(self, cid=None):
         definitions = [item for item in context_definitions(self.at.at('AT+CGDCONT?'))
@@ -107,6 +108,7 @@ class IMSActivator:
         activity = context_activity(self.at.at('AT+CGACT?')).get(cid)
         if activity is False:
             self.created.pop(cid)
+            self.release_attempted.discard(cid)
             return
         if activity is None:
             raise RuntimeError('IMS PDP activity is unknown')
@@ -114,16 +116,21 @@ class IMSActivator:
                     if item.cid == cid]
         if not self.created[cid].issubset(self.identity(contexts)):
             self.created.pop(cid)
+            self.release_attempted.discard(cid)
             raise RuntimeError('IMS PDP changed since activation')
+        if cid in self.release_attempted:
+            raise RuntimeError('IMS PDP deactivation outcome is not confirmed')
         for family in ('-4', '-6'):
             routes = device_command(self.serial, ['ip', family, 'route', 'show', 'table', 'all'], timeout=5)
             rules = device_command(self.serial, ['ip', family, 'rule', 'show'], timeout=5)
             if shared_default_route(routes, rules, interface, address):
                 raise RuntimeError('IMS PDP interface carries a shared default route')
-        self.created.pop(cid)
+        self.release_attempted.add(cid)
         self.at.at(f'AT+ZPDPDEACT={cid}', timeout=25)
         if context_activity(self.at.at('AT+CGACT?')).get(cid) is not False:
             raise RuntimeError('IMS PDP deactivation was not confirmed')
+        self.created.pop(cid)
+        self.release_attempted.discard(cid)
         print(f'IMS PDP {cid} 已释放。', flush=True)
 
 
