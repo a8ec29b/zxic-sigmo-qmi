@@ -121,7 +121,7 @@ class Dispatcher:
             replies.append(response)
             if (self.scan is not None and self.scan.request is not None and
                     self.scan.request.client not in self.control.clients[3]):
-                self.scan.cancel()
+                self.scan.abandon()
             if self.pending is not None:
                 self.pending, self.deadline = None, None
             channel = self.euicc_channel(req)

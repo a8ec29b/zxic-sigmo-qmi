@@ -253,6 +253,7 @@ class NetworkScan:
         self.direct_network = direct_network
         self.process = None
         self.request = None
+        self.abandoned = False
 
     def start(self, request):
         if (pathlib.Path('/sys/bus/usb/devices') / self.device / 'idProduct').read_text().strip() != '0581':
@@ -298,6 +299,11 @@ class NetworkScan:
         out, err = self.process.communicate()
         request, self.request = self.request, None
         returncode, self.process = self.process.returncode, None
+        abandoned, self.abandoned = self.abandoned, False
+        if abandoned:
+            if returncode:
+                logging.warning('abandoned network operation failed: %s', err.decode('utf-8', 'replace').strip())
+            return []
         try:
             if returncode:
                 raise RuntimeError(err.decode('utf-8', 'replace').strip())
@@ -307,11 +313,15 @@ class NetworkScan:
             logging.warning('network operation failed: %s', error)
             return [request.response(error=3)]
 
+    def abandon(self):
+        self.abandoned = True
+
     def cancel(self):
         if self.process is not None:
             self.process.terminate()
             self.process.communicate()
             self.process = self.request = None
+            self.abandoned = False
 
 
 if __name__ == '__main__':

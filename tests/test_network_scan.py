@@ -339,10 +339,10 @@ class NetworkScanTest(unittest.TestCase):
         self.assertEqual(result[0][7:9], struct.pack('<H', 9))
         self.assertEqual(decode_response(result[0])[2][0x10], b'\0\0')
 
-    def test_releasing_scan_client_cancels_worker(self):
+    def test_releasing_scan_client_abandons_worker_until_it_finishes(self):
         class Scan:
             request = None
-            cancelled = False
+            abandoned = False
 
             def start(self, req):
                 self.request = req
@@ -350,9 +350,8 @@ class NetworkScanTest(unittest.TestCase):
             def poll(self):
                 return []
 
-            def cancel(self):
-                self.cancelled = True
-                self.request = None
+            def abandon(self):
+                self.abandoned = True
 
         class Control:
             clients = {3: {1}}
@@ -366,7 +365,28 @@ class NetworkScanTest(unittest.TestCase):
         dispatcher.submit(nas_scan())
         body = struct.pack('<BBHH', 0, 1, 0x23, 0)
         dispatcher.submit(struct.pack('<BHBBB', 1, len(body) + 5, 0, 0, 0) + body)
-        self.assertTrue(scan.cancelled)
+        self.assertTrue(scan.abandoned)
+        self.assertIsNotNone(scan.request)
+
+    def test_abandoned_worker_discards_reply_and_remains_busy(self):
+        req = Request(3, 1, 9, 0x21, {})
+        with patch('zxic_qmi.network_scan.pathlib.Path.read_text', return_value='0581'), \
+                patch('zxic_qmi.network_scan.subprocess.Popen') as launch:
+            process = launch.return_value
+            process.poll.return_value = None
+            operation = NetworkScan('3-4')
+            operation.start(req)
+            operation.abandon()
+            with self.assertRaisesRegex(RuntimeError, 'already in progress'):
+                operation.start(req)
+            process.terminate.assert_not_called()
+            process.poll.return_value = 0
+            process.returncode = 0
+            process.communicate.return_value = (b'+COPS: \r\nOK\r\n', b'')
+            self.assertEqual(operation.poll(), [])
+            self.assertIsNone(operation.request)
+            self.assertFalse(operation.abandoned)
+            operation.start(req)
 
 
 if __name__ == '__main__':
