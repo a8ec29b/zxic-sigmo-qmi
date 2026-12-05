@@ -72,6 +72,12 @@ class CAT:
         while not self.notifications.empty():
             self.notifications.get()
 
+    def release(self, client):
+        if self.client == client:
+            self.client = None
+            self.indications.clear()
+            self.cached_read = False
+
     def poll(self):
         if self.next_poll is not None and (self.client is not None or self.cached_menu is None) and time.monotonic() >= self.next_poll:
             self.next_poll = time.monotonic() + 5
@@ -123,7 +129,13 @@ class CAT:
             self.cached_read = True
             return [(0x10, self.cached_menu)]
         if message == 1:
-            self.client = client if int.from_bytes(tlvs.get(0x10, b''), 'little') else None
+            enabled = bool(int.from_bytes(tlvs.get(0x10, b''), 'little'))
+            if not enabled:
+                self.release(client)
+                return []
+            if self.client is not None and self.client != client:
+                self.release(self.client)
+            self.client = client
             if self.client is not None and self.cached_menu is not None and (not self.cached_read or self.configuration_changed):
                 value = self.cached_menu
                 payload = struct.pack('<BH', 0x10, len(value)) + value

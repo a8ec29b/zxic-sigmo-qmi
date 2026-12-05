@@ -54,8 +54,8 @@ class Control:
                 self.nas.release(value[1])
             if value[0] == 11 and self.uim is not None:
                 self.uim.release(value[1])
-            if value[0] == 10 and self.cat.client == value[1]:
-                self.cat.client = None
+            if value[0] == 10:
+                self.cat.release(value[1])
             if value[0] == 5:
                 self.wms.release(value[1])
             if value[0] == 9:
