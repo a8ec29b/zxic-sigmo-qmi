@@ -7,6 +7,7 @@ import subprocess
 import time
 
 from .pdp import active_runtime_contexts, context_activity, context_definitions, ipv4_interface
+from .adb_shell import device_command
 
 
 def shared_default_route(routes, rules, interface, address):
@@ -114,12 +115,9 @@ class IMSActivator:
         if not self.created[cid].issubset(self.identity(contexts)):
             self.created.pop(cid)
             raise RuntimeError('IMS PDP changed since activation')
-        adb = ['adb', '-s', self.serial, 'shell', 'ip']
         for family in ('-4', '-6'):
-            routes = subprocess.run(adb + [family, 'route', 'show', 'table', 'all'],
-                                    check=True, capture_output=True, text=True, timeout=5).stdout
-            rules = subprocess.run(adb + [family, 'rule', 'show'],
-                                   check=True, capture_output=True, text=True, timeout=5).stdout
+            routes = device_command(self.serial, ['ip', family, 'route', 'show', 'table', 'all'], timeout=5)
+            rules = device_command(self.serial, ['ip', family, 'rule', 'show'], timeout=5)
             if shared_default_route(routes, rules, interface, address):
                 raise RuntimeError('IMS PDP interface carries a shared default route')
         self.created.pop(cid)
@@ -140,10 +138,8 @@ class DataActivator(IMSActivator):
         self.reserve_ims = reserve_ims
 
     def release_reservation(self, cid, contexts):
-        addresses = subprocess.run(['adb', '-s', self.serial, 'shell', 'ip', '-o', '-4', 'addr', 'show'],
-                                   check=True, capture_output=True, text=True, timeout=5).stdout
-        routes = subprocess.run(['adb', '-s', self.serial, 'shell', 'cat', '/proc/net/route'],
-                                check=True, capture_output=True, text=True, timeout=5).stdout
+        addresses = device_command(self.serial, ['ip', '-o', '-4', 'addr', 'show'], timeout=5)
+        routes = device_command(self.serial, ['cat', '/proc/net/route'], timeout=5)
         matches = [match for _, context in contexts if isinstance(context.local, ipaddress.IPv4Address)
                    if (match := ipv4_interface(context, addresses, routes)) is not None]
         if len(matches) != 1:

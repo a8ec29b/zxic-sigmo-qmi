@@ -92,11 +92,11 @@ class IMSActivatorTests(unittest.TestCase):
             return original(command)
 
         self.at.at = at
-        routes = [SimpleNamespace(stdout='default dev wan1\n'), SimpleNamespace(stdout=''),
-                  SimpleNamespace(stdout='default dev wan2 table 12\ndefault dev wan1\n'),
-                  SimpleNamespace(stdout='16383: from 2001:db8::1 lookup 12\n')]
+        routes = ['default dev wan1\n', '',
+                  'default dev wan2 table 12\ndefault dev wan1\n',
+                  '16383: from 2001:db8::1 lookup 12\n']
         with (patch('zxic_qmi.ims_activate.active_runtime_contexts', return_value=self.contexts),
-              patch('zxic_qmi.ims_activate.subprocess.run', side_effect=routes)):
+              patch('zxic_qmi.ims_activate.device_command', side_effect=routes)):
             activator.release(2, 'wan2', self.address)
         self.assertIn('AT+ZPDPDEACT=2', commands)
         self.assertNotIn(2, activator.created)
@@ -110,9 +110,9 @@ class IMSActivatorTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'changed'):
                 activator.release(2, 'wan2', self.address)
         activator.created[2] = activator.identity(self.contexts)
-        routes = [SimpleNamespace(stdout='default dev wan2\n'), SimpleNamespace(stdout='')]
+        routes = ['default dev wan2\n', '']
         with (patch('zxic_qmi.ims_activate.active_runtime_contexts', return_value=self.contexts),
-              patch('zxic_qmi.ims_activate.subprocess.run', side_effect=routes)):
+              patch('zxic_qmi.ims_activate.device_command', side_effect=routes)):
             with self.assertRaisesRegex(RuntimeError, 'default route'):
                 activator.release(2, 'wan2', self.address)
 
@@ -120,11 +120,11 @@ class IMSActivatorTests(unittest.TestCase):
         activator = IMSActivator(self.at, 'device', release_on_stop=True)
         self.at.active = 1
         activator.created[2] = activator.identity(self.contexts)
-        routes = [SimpleNamespace(stdout=''), SimpleNamespace(stdout=''),
-                  SimpleNamespace(stdout='default dev wan2 table 12\n'),
-                  SimpleNamespace(stdout='100: from all lookup 12\n')]
+        routes = ['', '',
+                  'default dev wan2 table 12\n',
+                  '100: from all lookup 12\n']
         with (patch('zxic_qmi.ims_activate.active_runtime_contexts', return_value=self.contexts),
-              patch('zxic_qmi.ims_activate.subprocess.run', side_effect=routes)):
+              patch('zxic_qmi.ims_activate.device_command', side_effect=routes)):
             with self.assertRaisesRegex(RuntimeError, 'shared default route'):
                 activator.release(2, 'wan2', self.address)
 
@@ -132,14 +132,25 @@ class IMSActivatorTests(unittest.TestCase):
         activator = IMSActivator(self.at, 'device', release_on_stop=True)
         self.at.active = 1
         activator.created[2] = activator.identity(self.contexts)
-        routes = [SimpleNamespace(stdout=''), SimpleNamespace(stdout=''),
-                  SimpleNamespace(stdout='default dev wan2 table 12\n'),
-                  SimpleNamespace(stdout='100: from 2001:db8::1 lookup 12\n'
-                                         '101: from all lookup 12 suppress_prefixlength 0\n')]
+        routes = ['', '',
+                  'default dev wan2 table 12\n',
+                  '100: from 2001:db8::1 lookup 12\n'
+                  '101: from all lookup 12 suppress_prefixlength 0\n']
         with (patch('zxic_qmi.ims_activate.active_runtime_contexts', return_value=self.contexts),
-              patch('zxic_qmi.ims_activate.subprocess.run', side_effect=routes)):
+              patch('zxic_qmi.ims_activate.device_command', side_effect=routes)):
             with self.assertRaisesRegex(RuntimeError, 'shared default route'):
                 activator.release(2, 'wan2', self.address)
+
+    def test_release_preserves_pdp_when_route_query_fails(self):
+        activator = IMSActivator(self.at, 'device', release_on_stop=True)
+        self.at.active = 1
+        activator.created[2] = activator.identity(self.contexts)
+        with (patch('zxic_qmi.ims_activate.active_runtime_contexts', return_value=self.contexts),
+              patch('zxic_qmi.ims_activate.device_command', side_effect=RuntimeError('device command failed'))):
+            with self.assertRaisesRegex(RuntimeError, 'device command failed'):
+                activator.release(2, 'wan2', self.address)
+        self.assertIn(2, activator.created)
+        self.assertEqual(self.at.active, 1)
 
 
 if __name__ == '__main__':
