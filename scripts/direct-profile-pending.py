@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Inspect or clear manually verified uncertain direct PDP profile writes."""
+"""Inspect or clear manually verified uncertain direct PDP operations."""
 import argparse
 import sqlite3
 from pathlib import Path
@@ -8,7 +8,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--database', default=str(Path(__file__).resolve().parent.parent / 'state/direct-profiles.sqlite3'))
 commands = parser.add_subparsers(dest='command', required=True)
 commands.add_parser('list')
-clear = commands.add_parser('clear', help='clear a record after stopping the bridge and checking the modem')
+clear = commands.add_parser('clear', help='clear a record after stopping the bridge and checking the modem and interface')
 clear.add_argument('imei')
 clear.add_argument('cid', type=int)
 args = parser.parse_args()

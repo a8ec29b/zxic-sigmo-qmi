@@ -70,6 +70,22 @@ class DirectPDPTest(unittest.TestCase):
         self.assertEqual(self.activator.created, {})
         self.assertNotIn('AT+CGDCONT=3', self.at.commands)
 
+    def test_active_context_remains_reserved_across_restart_until_release(self):
+        original = self.at.at
+        self.at.at = lambda command, timeout=None: ('+CGSN: 123456789012345\r\nOK' if command == 'AT+CGSN'
+                                                    else original(command, timeout))
+        with tempfile.TemporaryDirectory() as directory:
+            path = directory + '/profiles.sqlite3'
+            activator = DirectPDPActivator(self.at, 'serial', {'3': 'wan3'}, profile_db=path)
+            with patch.object(activator, 'device', side_effect=self.device):
+                contexts = activator.acquire_data('cmhk', family=4)
+                restarted = DirectPDPActivator(self.at, 'serial', {'3': 'wan3'}, profile_db=path)
+                self.assertEqual(restarted.pending_profiles(), {3})
+                with self.assertRaisesRegex(RuntimeError, 'ownership already recorded'):
+                    restarted.acquire_data('cmhk', family=4)
+                activator.release(3, 'wan3', contexts[0][1].local)
+                self.assertEqual(restarted.pending_profiles(), set())
+
     def test_ims_uses_existing_definition_and_releases(self):
         original = self.at.at
         def ims_at(command, timeout=None):

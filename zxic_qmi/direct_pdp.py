@@ -71,7 +71,7 @@ class DirectPDPActivator(IMSActivator):
         if self.profile_db is not None:
             with self._profile_store() as (db, imei):
                 db.execute('DELETE FROM pending_profiles WHERE imei=? AND cid=?', (imei, cid))
-        self.pending.remove(cid)
+        self.pending.discard(cid)
 
     def profile_names(self, definitions):
         if self.profile_db is None or not definitions:
@@ -253,12 +253,12 @@ class DirectPDPActivator(IMSActivator):
             if len(definitions) != 1 or (definitions[0].apn, definitions[0].pdp_type) != (apn, 'IPV4V6'):
                 raise RuntimeError('direct PDP definition was not confirmed')
             self._finish_profile_change(target)
-            self.pending.add(target)
+        self._begin_profile_change(target, 'activate')
         try:
             self.at.at(f'AT+CGACT=1,{target}', timeout=25)
         except ATCommandError:
             if context_activity(self.at.at('AT+CGACT?')).get(target) is False:
-                self.pending.remove(target)
+                self._finish_profile_change(target)
             raise
         deadline = time.monotonic() + 15
         try:
@@ -296,7 +296,7 @@ class DirectPDPActivator(IMSActivator):
         if active is None:
             raise RuntimeError('direct PDP activity is unknown')
         if not active:
-            self.pending.remove(cid)
+            self._finish_profile_change(cid)
             return
         link = self.device('ip', '-o', 'link', 'show', interface)
         match = re.search(r'<([^>]*)>', link)
@@ -310,7 +310,7 @@ class DirectPDPActivator(IMSActivator):
         self.at.at(f'AT+CGACT=0,{cid}', timeout=25)
         if context_activity(self.at.at('AT+CGACT?')).get(cid) is not False:
             raise RuntimeError('direct PDP deactivation was not confirmed')
-        self.pending.remove(cid)
+        self._finish_profile_change(cid)
         print(f'Unaddressed direct PDP {cid} released.', flush=True)
 
     def release_reservation_safely(self, cid, contexts):
@@ -366,5 +366,5 @@ class DirectPDPActivator(IMSActivator):
                 raise RuntimeError('direct PDP deactivation was not confirmed')
         del self.configured[cid]
         del self.created[cid]
-        self.pending.discard(cid)
+        self._finish_profile_change(cid)
         print(f'Direct PDP {cid} and interface {interface} released.', flush=True)
