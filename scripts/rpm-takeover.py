@@ -62,6 +62,8 @@ def main():
             for key, _ in selector.select(timeout=1):
                 data = key.fileobj.read1(4096)
                 if not data:
+                    if pending:
+                        print('设备端接管输出：' + pending.decode('utf-8', 'replace'), flush=True)
                     raise RuntimeError('设备端接管连接已关闭')
                 pending += data
                 if b'ZXIC_TAKEOVER_READY' in pending and not ready:
@@ -69,7 +71,7 @@ def main():
                     if event_fd is not None:
                         os.write(event_fd, b'ready\n')
                     print('厂商后台已临时停用；接管进程结束后设备会自动重启恢复。', flush=True)
-                pending = pending[-128:]
+                pending = pending[-2048:]
     finally:
         selector.close()
         if process.poll() is None:
