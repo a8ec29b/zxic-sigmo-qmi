@@ -185,6 +185,19 @@ class SupervisorTest(unittest.TestCase):
         supervisor.stop()
         supervisor.child.terminate.assert_called_once()
 
+    def test_requested_takeover_stop_survives_slow_bridge_shutdown(self):
+        pending = module.PendingTakeoverStop()
+        supervisor, takeover = Mock(), Mock()
+        pending.requested = True
+        supervisor.stop.side_effect = [subprocess.TimeoutExpired('bridge', 30), None]
+        with self.assertRaises(subprocess.TimeoutExpired):
+            pending.finish(supervisor, takeover)
+        self.assertTrue(pending.requested)
+        takeover.stop.assert_not_called()
+        pending.finish(supervisor, takeover)
+        self.assertFalse(pending.requested)
+        takeover.stop.assert_called_once()
+
     def test_takeover_passes_owner_and_event_pipe_to_child(self):
         takeover = module.TakeoverSupervisor('3-4', None)
         self.addCleanup(os.close, takeover.event_read)

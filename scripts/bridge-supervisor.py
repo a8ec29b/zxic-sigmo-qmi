@@ -293,6 +293,17 @@ class AutomaticTakeover:
             print(f'自动接管启动失败：{error}', file=log, flush=True)
 
 
+class PendingTakeoverStop:
+    def __init__(self):
+        self.requested = False
+
+    def finish(self, supervisor, takeover):
+        supervisor.stop()
+        result = takeover.stop()
+        self.requested = False
+        return result
+
+
 def direct_pdp_configured(path):
     try:
         config = json.loads(path.read_text())
@@ -392,16 +403,20 @@ def main():
         takeover = TakeoverSupervisor(args.device, log)
         direct_config = Path(__file__).resolve().parent.parent / '.experimental-ims-relay.json'
         automatic = AutomaticTakeover(args.device) if args.auto_takeover or direct_pdp_configured(direct_config) else None
+        pending_stop = PendingTakeoverStop()
         try:
             if automatic is None:
                 supervisor.start()
             print(f'桥接管理器运行中；日志: {logpath}；按 Ctrl+C 停止。', flush=True)
             while not stopping:
                 try:
-                    recover_takeover(takeover, supervisor, sigmo, log, automatic is not None)
-                    recover_sigmo(supervisor, sigmo, log)
-                    if automatic:
-                        automatic.poll(takeover, supervisor, log)
+                    if pending_stop.requested:
+                        pending_stop.finish(supervisor, takeover)
+                    else:
+                        recover_takeover(takeover, supervisor, sigmo, log, automatic is not None)
+                        recover_sigmo(supervisor, sigmo, log)
+                        if automatic:
+                            automatic.poll(takeover, supervisor, log)
                 except (OSError, subprocess.TimeoutExpired) as error:
                     print(f'管理器恢复操作失败：{error}', file=log, flush=True)
                 try:
@@ -418,11 +433,11 @@ def main():
                         if command == 'status':
                             result = supervisor.status()
                         elif command == 'restart':
-                            if automatic and not takeover.ready:
+                            if automatic and (pending_stop.requested or not takeover.ready):
                                 raise RuntimeError('设备尚未接管，无法启动直接模式桥接')
                             result = supervisor.restart()
                         elif command in ('sigmo-status', 'sigmo-start', 'sigmo-stop', 'sigmo-restart') and sigmo:
-                            if automatic and command in ('sigmo-start', 'sigmo-restart') and not takeover.ready:
+                            if automatic and command in ('sigmo-start', 'sigmo-restart') and (pending_stop.requested or not takeover.ready):
                                 raise RuntimeError('设备尚未接管，无法启动 Sigmo')
                             result = getattr(sigmo, command.removeprefix('sigmo-'))()
                         elif command in ('proxy-status', 'proxy-start', 'proxy-stop'):
@@ -431,16 +446,21 @@ def main():
                                 raise RuntimeError('请先停止受管理的 Sigmo')
                             result = getattr(proxy, action)()
                         elif command in ('takeover-status', 'takeover-start', 'takeover-stop'):
+                            if pending_stop.requested and command == 'takeover-start':
+                                raise RuntimeError('设备接管正在停止')
                             if automatic and command == 'takeover-stop':
                                 automatic.enabled = False
+                                pending_stop.requested = True
                                 if sigmo:
                                     sigmo.begin_recovery()
-                                supervisor.stop()
-                            result = getattr(takeover, command.removeprefix('takeover-'))()
+                                result = pending_stop.finish(supervisor, takeover)
+                            else:
+                                result = getattr(takeover, command.removeprefix('takeover-'))()
                             if automatic and command == 'takeover-start':
                                 automatic.enabled = True
                                 automatic.attempts.clear()
                             result['automatic'] = bool(automatic and automatic.enabled)
+                            result['stopping'] = pending_stop.requested
                         else:
                             result = {'error': 'unsupported command'}
                         connection.sendall((json.dumps(result) + '\n').encode())
