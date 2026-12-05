@@ -9,6 +9,7 @@ import struct
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 
 from .uim import Malformed, Unsupported, _one
 
@@ -101,7 +102,7 @@ def apply_roaming(device, serial, peer, preference):
 
     at = USBAT(device)
     at.port = 5
-    with at:
+    with at, wait_for_terminal(at):
         control = VendorAPNControl(serial, peer)
         control.login()
         before = control.request({'cmd': 'ConnectionMode'})
@@ -130,7 +131,7 @@ def apply_direct_roaming(device, preference):
 
     at = USBAT(device)
     at.port = 5
-    with at:
+    with at, wait_for_terminal(at):
         mode, order, current, domain = _raw_system_configuration(at)
         target = 1 if preference == 255 else 0
         expected = (mode, order, target, domain)
@@ -147,7 +148,7 @@ def apply_direct_mode(device, preference):
 
     at = USBAT(device)
     at.port = 5
-    with at:
+    with at, wait_for_terminal(at):
         legacy, lte = capabilities(at)
         supported = (8 if legacy & (1 << 22) else 0) | (16 if lte else 0)
         if preference & supported != preference:
@@ -169,7 +170,7 @@ def apply_mode(device, serial, peer, mode, preference):
 
     at = USBAT(device)
     at.port = 5
-    with at:
+    with at, wait_for_terminal(at):
         legacy, lte = capabilities(at)
         supported = (8 if legacy & (1 << 22) else 0) | (16 if lte else 0)
         if preference & supported != preference:
@@ -245,11 +246,18 @@ def scan_tlvs(response):
     return [(0x10, entries), (0x11, radio_entries), (0x12, digits), (0x13, struct.pack('<I', 0))]
 
 
-def run_at_command(at, command, timeout):
+@contextmanager
+def wait_for_terminal(at):
     try:
-        return at.at(command, timeout=timeout)
-    finally:
-        while at.awaiting_terminal:
+        yield
+    except SystemExit:
+        raise
+    except BaseException:
+        while at.awaiting_terminal is True:
+            at.read(500)
+        raise
+    else:
+        while at.awaiting_terminal is True:
             at.read(500)
 
 
@@ -357,7 +365,7 @@ if __name__ == '__main__':
         tlvs = {int(tag): bytes.fromhex(value) for tag, value in json.loads(command[6:]).items()}
         at = USBAT(sys.argv[1])
         at.port = 5
-        with at:
+        with at, wait_for_terminal(at):
             set_selection(at, tlvs)
     elif command.startswith('MODE:'):
         apply_mode(sys.argv[1], sys.argv[4], sys.argv[5], command[5:], timeout)
@@ -370,5 +378,5 @@ if __name__ == '__main__':
     else:
         at = USBAT(sys.argv[1])
         at.port = 5
-        with at:
-            print(run_at_command(at, command, timeout), flush=True)
+        with at, wait_for_terminal(at):
+            print(at.at(command, timeout=timeout), flush=True)

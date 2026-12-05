@@ -4,7 +4,7 @@ from unittest.mock import MagicMock, patch
 
 from test_uim import decode_response, request
 from zxic_qmi.dispatch import Dispatcher
-from zxic_qmi.network_scan import NetworkScan, apply_direct_mode, apply_direct_roaming, apply_mode, apply_roaming, attach_command, mode_selection, registration_command, roaming_selection, run_at_command, scan_tlvs
+from zxic_qmi.network_scan import NetworkScan, apply_direct_mode, apply_direct_roaming, apply_mode, apply_roaming, attach_command, mode_selection, registration_command, roaming_selection, scan_tlvs, wait_for_terminal
 from zxic_qmi.qmux import Request
 from zxic_qmi.uim import Malformed, Unsupported
 
@@ -85,6 +85,37 @@ class NetworkScanTest(unittest.TestCase):
         with patch('zxic_qmi.usb_at.USBAT', return_value=at):
             with self.assertRaisesRegex(RuntimeError, 'not confirmed'):
                 apply_direct_roaming('3-4', 1)
+
+    def test_direct_roaming_waits_for_terminal_before_releasing_interface(self):
+        class AT:
+            awaiting_terminal = False
+            released = False
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                self.released = True
+
+            def at(self, command, **kwargs):
+                if command == 'AT^SYSCONFIG?':
+                    return '^SYSCONFIG: 2,12,1,2\r\nOK'
+                self.awaiting_terminal = True
+                raise RuntimeError('timeout')
+
+            def read(self, timeout):
+                self.assert_not_released()
+                self.awaiting_terminal = False
+
+            def assert_not_released(self):
+                if self.released:
+                    raise AssertionError('interface already released')
+
+        at = AT()
+        with patch('zxic_qmi.usb_at.USBAT', return_value=at):
+            with self.assertRaisesRegex(RuntimeError, 'timeout'):
+                apply_direct_roaming('3-4', 1)
+        self.assertTrue(at.released)
 
     def test_direct_roaming_worker_does_not_require_vendor_control(self):
         req = Request(3, 1, 9, 0x33, {0x14: b'\xff\0', 0x17: b'\1'})
@@ -428,7 +459,8 @@ class NetworkScanTest(unittest.TestCase):
 
         at = AT()
         with self.assertRaisesRegex(RuntimeError, 'timeout'):
-            run_at_command(at, 'AT+COPS=?', 170)
+            with wait_for_terminal(at):
+                at.at('AT+COPS=?', 170)
         self.assertEqual(at.reads, 2)
 
 
