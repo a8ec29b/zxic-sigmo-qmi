@@ -73,6 +73,23 @@ def _lte_signal(at):
     return [(0x14, struct.pack('<bbhh', rssi_dbm, rsrq_db, rsrp_dbm, snr_tenths))]
 
 
+def _wcdma_signal(at, strength):
+    try:
+        response = at.at('AT+CESQ')
+    except ATCommandError:
+        return []
+    match = re.search(r'(?m)^\s*\+CESQ:\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*$', response)
+    if not match:
+        raise RuntimeError('missing CESQ response')
+    rscp, ecno = map(int, match.group(3, 4))
+    if ecno > 49:
+        return []
+    values = [(0x13, struct.pack('<bh', -113 + 2 * strength, ecno - 49))]
+    if rscp <= 96:
+        values.append((0x19, struct.pack('<h', rscp - 121)))
+    return values
+
+
 class NAS:
     def __init__(self, at):
         self.at = at
@@ -255,6 +272,8 @@ class NAS:
                     fields = next(csv.reader([match.group(1)], skipinitialspace=True))
                     if len(fields) > 3 and fields[3].strip() in ('0', '1', '3'):
                         return [(0x12, struct.pack('<b', -113 + 2 * strength))]
+                    if len(fields) > 3 and fields[3].strip() in ('2', '4', '5', '6'):
+                        return _wcdma_signal(self.at, strength)
                     if len(fields) > 3 and fields[3].strip() == '7':
                         return _lte_signal(self.at)
             # The LTE and WCDMA aggregates require measurements CSQ lacks.

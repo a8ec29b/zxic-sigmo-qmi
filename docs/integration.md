@@ -714,3 +714,5 @@ USSD 请求超时或释放客户端后，迟到的正文通知不再解除不确
 2026-12-06 停止 Sigmo 后独占虚拟 QMI 端口，将空闲 CID 3 的 APN 从 `cmhk` 临时改为 `cmnet`；`qmicli` 用 3GPP 配置 3 发起未指定地址族的 WDS Start Network，取得句柄和 IPv6 全局地址、网关、DNS 与 MTU。Stop Network 成功后 APN 恢复为 `cmhk`，`CGACT?` 确认 CID 3 停用，`ZGPCOAUTH?` 无认证记录，待核查列表为空；重新启动 Sigmo。此实测覆盖真实 QMI 建立、读取运行时配置及释放，不包含主机地址配置或端到端流量，也未验证自动选择 IPv4。
 
 2026-12-06 备用 USB AT 口只读查询：`AT+CUSD=?` 返回 `(0-2)`，`AT+CUSD?` 返回 `1`，`AT+CSCS=?` 列出 `GSM`、`HEX`、`UCS2`、`IRA`，当前 `AT+CSCS?` 为 `GSM`。查询未发起 USSD，会话正文在这些字符集下的实际表示仍未验证。实验性 USSD 区分明确的 AT 错误和结果不明的超时：前者发起失败后允许新请求，交互应答被明确拒绝时保留原会话；超时仍保留不确定状态。模拟测试与完整 452 项测试通过，未实网验证明确拒绝后的行为，实验 USSD 仍默认关闭。
+
+2026-12-06 NAS Signal Info 增加 WCDMA（`COPS` 接入技术为 UTRAN、HSDPA、HSUPA 或 HSPA）转译：标准 `CSQ` 范围提供 RSSI，`CESQ` 的 Ec/No 转成 QMI 半 dB 单位，存在有效 RSCP 时另提供 QMI WCDMA RSCP；Ec/No 未知时不生成包含必填 Ec/Io 的聚合，RSCP 未知则省略对应字段。量化范围两端分别使用端点近似值。模拟测试覆盖四种接入技术、量化边界、未知值和信号通知，完整测试 456 项通过。当前设备驻留 LTE，没有实测 WCDMA，也未确认本固件在 WCDMA 下是否按标准返回这些数值。

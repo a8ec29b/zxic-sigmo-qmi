@@ -171,6 +171,39 @@ class NASTest(unittest.TestCase):
                 at.responses['AT+CSQ'] = f'+CSQ: {strength},99\r\nOK'
                 self.assertEqual(dict(NAS(at).request(0x4F, {}))[0x12], struct.pack('<b', expected))
 
+    def test_wcdma_signal_uses_standard_csq_and_cesq(self):
+        for technology in ('2', '4', '5', '6'):
+            with self.subTest(technology=technology):
+                at = FakeAT('', '', f'+COPS: 0,2,"53001",{technology}\r\nOK')
+                at.responses['AT+CSQ'] = '+CSQ: 15,99\r\nOK'
+                at.responses['AT+CESQ'] = '+CESQ: 99,99,41,31,255,255\r\nOK'
+                values = dict(NAS(at).request(0x4F, {}))
+                self.assertEqual(values[0x13], struct.pack('<bh', -83, -18))
+                self.assertEqual(values[0x19], struct.pack('<h', -80))
+
+    def test_wcdma_unknown_ecno_is_not_invented(self):
+        at = FakeAT('', '', '+COPS: 0,2,"53001",2\r\nOK')
+        at.responses['AT+CSQ'] = '+CSQ: 15,99\r\nOK'
+        at.responses['AT+CESQ'] = '+CESQ: 99,99,41,255,255,255\r\nOK'
+        self.assertEqual(NAS(at).request(0x4F, {}), [])
+        at.responses['AT+CESQ'] = '+CESQ: 99,99,255,31,255,255\r\nOK'
+        self.assertEqual(NAS(at).request(0x4F, {}), [(0x13, struct.pack('<bh', -83, -18))])
+
+    def test_wcdma_signal_bounds_and_indication(self):
+        at = FakeAT('', '', '+COPS: 0,2,"53001",2\r\nOK')
+        at.responses['AT+CSQ'] = '+CSQ: 0,99\r\nOK'
+        at.responses['AT+CESQ'] = '+CESQ: 99,99,0,0,255,255\r\nOK'
+        nas = NAS(at)
+        nas.register_events(1, {0x19: b'\1'})
+        frame, = nas.poll_events(0)
+        expected = [(0x13, struct.pack('<bh', -113, -49)), (0x19, struct.pack('<h', -121))]
+        self.assertEqual(frame[13:], b''.join(struct.pack('<BH', tag, len(value)) + value
+                                            for tag, value in expected))
+        at.responses['AT+CSQ'] = '+CSQ: 31,99\r\nOK'
+        at.responses['AT+CESQ'] = '+CESQ: 99,99,96,49,255,255\r\nOK'
+        self.assertEqual(nas.request(0x4F, {}),
+                         [(0x13, struct.pack('<bh', -51, 0)), (0x19, struct.pack('<h', -25))])
+
     def test_registered_lte_signal_uses_cesq_and_unavailable_placeholders(self):
         at = FakeAT('+CEREG: 2,5,"5908","08057704",7\r\nOK', '', '+COPS: 1,2,"46001",7\r\nOK')
         at.responses['AT+CSQ'] = '+CSQ: 142,99,17\r\nOK'
