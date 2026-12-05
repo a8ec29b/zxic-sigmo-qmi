@@ -199,6 +199,39 @@ class WDSTest(unittest.TestCase):
         second.close.assert_not_called()
         self.assertEqual(wds.poll_events(5), [])
 
+    def test_confirmed_ims_relay_failure_requests_one_recovery(self):
+        context, = runtime_contexts('+CGCONTRDP: 2,6,"ims","fe80::1"')
+        relay = Mock(running=False, is_ims=True, error=RuntimeError('relay exited'), cleanup_error=None)
+        relay.thread.is_alive.return_value = True
+        recovery = Mock()
+        wds = WDS(AT(), relay_failure=recovery)
+        wds.sessions[1] = (1, relay, context, ipaddress.IPv6Interface('2001:db8::1/64'))
+        self.assertEqual(len(wds.poll_events(0)), 1)
+        self.assertEqual(wds.poll_events(5), [])
+        recovery.assert_not_called()
+        relay.thread.is_alive.return_value = False
+        relay.cleanup_error = RuntimeError('cleanup unknown')
+        wds.poll_events(10)
+        recovery.assert_not_called()
+        relay.cleanup_error = None
+        wds.poll_events(15)
+        wds.poll_events(20)
+        recovery.assert_called_once_with()
+
+    def test_non_ims_and_normal_relay_exit_do_not_request_recovery(self):
+        context, = runtime_contexts('+CGCONTRDP: 2,6,"ims","fe80::1"')
+        address = ipaddress.IPv6Interface('2001:db8::1/64')
+        data = Mock(running=False, is_ims=False, error=RuntimeError('relay exited'), cleanup_error=None)
+        normal = Mock(running=False, is_ims=True, error=None, cleanup_error=None)
+        data.thread.is_alive.return_value = normal.thread.is_alive.return_value = False
+        recovery = Mock()
+        wds = WDS(AT(), relay_failure=recovery)
+        wds.sessions[1] = (1, data, context, address)
+        wds.sessions[2] = (2, normal, context, address)
+        self.assertEqual(len(wds.poll_events(0)), 2)
+        wds.poll_events(5)
+        recovery.assert_not_called()
+
     def test_failed_stale_cleanup_preserves_disconnected_state(self):
         context, = runtime_contexts('+CGCONTRDP: 2,6,"ims","fe80::1"')
         address = ipaddress.IPv6Interface('2001:db8::1/64')

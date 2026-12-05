@@ -29,6 +29,7 @@ from .vendor_apn import read_vendor_apns
 from .vendor_apn_control import VendorAPNControl
 from .vendor_info import cpnv_identity, hardware_revision
 from .usb_link import USBLink
+from .recovery_signal import RecoverySignal
 
 
 def main():
@@ -117,8 +118,10 @@ def main():
                                 router_pool=router_pool, resources=relay_resources, activator=activator,
                                 shared_ipv4=config.get('shared_ipv4'),
                                 recover_link=link.setup if usb_config is not None else None)
+        event_fd = os.environ.get('ZXIC_BRIDGE_EVENTS')
         wds = WDS(at, wda, relay_factory, vendor_profiles, vendor_control, activator,
-                  direct_profiles=activator if isinstance(activator, DirectPDPActivator) else None)
+                  direct_profiles=activator if isinstance(activator, DirectPDPActivator) else None,
+                  relay_failure=RecoverySignal(int(event_fd) if event_fd is not None else None))
         control = Control(cat, wms, voice, wds, wda, uim, nas)
         mode_control = (serial, config['peer']) if vendor_control is not None else None
         scan = NetworkScan(args.device, mode_control, band_write,

@@ -15,7 +15,7 @@ class PDPChanged(RuntimeError):
 
 
 class WDS:
-    def __init__(self, at, wda=None, relay_factory=None, vendor_profiles=None, vendor_control=None, activator=None, direct_profiles=None):
+    def __init__(self, at, wda=None, relay_factory=None, vendor_profiles=None, vendor_control=None, activator=None, direct_profiles=None, relay_failure=None):
         self.at = at
         self.wda = wda
         self.bindings = {}
@@ -25,6 +25,8 @@ class WDS:
         self.vendor_control = vendor_control
         self.activator = activator
         self.direct_profiles = direct_profiles
+        self.relay_failure = relay_failure
+        self.reported_failures = set()
         self.sessions = {}
         self.uncertain_relays = set()
         self.next_handle = 1
@@ -123,6 +125,7 @@ class WDS:
                 logging.warning('WDS session release took %.1fs (relay %.1fs, PDP %.1fs)',
                                 elapsed, relay_elapsed, elapsed - relay_elapsed)
             del self.sessions[client]
+            self.reported_failures.discard(client)
 
     def release_pdp(self, cid, interface, address, excluding=None):
         if self.activator is not None and not any(owner != excluding and other[2].cid == cid
@@ -167,6 +170,12 @@ class WDS:
                 logging.warning('cannot poll WDS PDP status: %s', error)
         for client, session in self.sessions.items():
             if client in self.disconnected:
+                relay = session[1]
+                if (self.relay_failure and client not in self.reported_failures and
+                        getattr(relay, 'is_ims', False) is True and relay.error is not None and
+                        not relay.thread.is_alive() and relay.cleanup_error is None):
+                    self.reported_failures.add(client)
+                    self.relay_failure()
                 continue
             if session[1].running and activity.get(session[2].cid) is not False:
                 changed = False

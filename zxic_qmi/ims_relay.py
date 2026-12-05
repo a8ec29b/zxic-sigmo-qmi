@@ -86,6 +86,7 @@ class IMSRelay:
         return device_command(self.serial, args, timeout=5)
 
     def start(self, mux, cid=None, family=6, apn='ims', authentication=None):
+        self.is_ims = apn.casefold() == 'ims'
         if self.shared_network and apn.casefold() != 'ims' and family == 4:
             if authentication is not None:
                 raise RuntimeError('cannot verify authentication of shared PDP')
