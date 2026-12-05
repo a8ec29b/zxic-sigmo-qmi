@@ -340,8 +340,11 @@ class IMSRelay:
             if self.cleanup_error is None:
                 self.resources.release(self.cid, self.local.ip, self.port)
 
-    def close(self):
+    def request_stop(self):
         self.stop_event.set()
+
+    def close(self):
+        self.request_stop()
         self.thread.join(timeout=27)
         if self.thread.is_alive():
             raise RuntimeError('IMS relay did not stop')

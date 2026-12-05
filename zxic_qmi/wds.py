@@ -194,10 +194,7 @@ class WDS:
                             indications.append(struct.pack('<BHBBB', 1, len(body) + 5, 0x80, 1, client) + body)
                 if not changed:
                     continue
-            try:
-                session[1].close()
-            except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as error:
-                logging.warning('cannot close disconnected WDS relay: %s', error)
+            session[1].request_stop()
             self.disconnected.add(client)
             self.runtime_snapshots.pop(client, None)
             if client in self.suppressed:

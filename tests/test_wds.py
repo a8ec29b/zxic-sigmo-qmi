@@ -181,20 +181,22 @@ class WDSTest(unittest.TestCase):
         activator.retry_unattached.assert_called_once_with({3})
         activator.release.assert_not_called()
 
-    def test_failed_disconnect_cleanup_notifies_and_does_not_abort_other_sessions(self):
+    def test_disconnect_notifies_without_waiting_for_cleanup(self):
         context, = runtime_contexts('+CGCONTRDP: 2,6,"ims","fe80::1"')
         address = ipaddress.IPv6Interface('2001:db8::1/64')
         first = Mock(running=False)
-        first.close.side_effect = RuntimeError('relay did not stop')
+        first.close.side_effect = AssertionError('cleanup must not block notifications')
         second = Mock(running=False)
         wds = WDS(AT())
         wds.sessions[1] = (1, first, context, address)
         wds.sessions[2] = (2, second, context, address)
-        with self.assertLogs(level='WARNING'):
-            indications = wds.poll_events(0)
+        indications = wds.poll_events(0)
         self.assertEqual([frame[5] for frame in indications], [1, 2])
         self.assertEqual(wds.disconnected, {1, 2})
-        second.close.assert_called_once()
+        first.request_stop.assert_called_once()
+        second.request_stop.assert_called_once()
+        first.close.assert_not_called()
+        second.close.assert_not_called()
         self.assertEqual(wds.poll_events(5), [])
 
     def test_failed_stale_cleanup_preserves_disconnected_state(self):
@@ -348,6 +350,9 @@ class WDSTest(unittest.TestCase):
             running = True
             mtu = 1400
 
+            def request_stop(self):
+                self.running = False
+
             def close(self):
                 self.running = False
 
@@ -406,6 +411,9 @@ class WDSTest(unittest.TestCase):
         class Relay:
             running = True
 
+            def request_stop(self):
+                self.running = False
+
             def close(self):
                 self.running = False
 
@@ -429,6 +437,9 @@ class WDSTest(unittest.TestCase):
     def test_relay_exit_emits_disconnect_without_at_query(self):
         class Relay:
             running = False
+
+            def request_stop(self):
+                pass
 
             def close(self):
                 pass
@@ -615,7 +626,8 @@ class WDSTest(unittest.TestCase):
             indication, = wds.poll_events(15)
         self.assertEqual(indication[13:], bytes.fromhex('0102000100'))
         self.assertIn(1, wds.disconnected)
-        relay.close.assert_called_once()
+        relay.request_stop.assert_called_once()
+        relay.close.assert_not_called()
         self.assertEqual(wds.poll_events(20), [])
 
     def test_start_uses_explicit_family_without_prior_client_preference(self):
