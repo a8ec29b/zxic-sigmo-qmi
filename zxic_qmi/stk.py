@@ -98,13 +98,17 @@ class CAT:
                 continue
             self.ref += 1
             value = struct.pack('<IH', self.ref, len(command)) + command
-            if int(line[len('+ZUPCI:'):].split(',', 1)[0]) == 0x25:
+            is_menu = int(line[len('+ZUPCI:'):].split(',', 1)[0]) == 0x25
+            if is_menu:
                 self.cached_menu = value
                 self.cached_read = False
             if self.client is not None:
                 payload = struct.pack('<BH', 0x10, len(value)) + value
                 body = struct.pack('<BHHH', 4, 0, 1, len(payload)) + payload
                 self.indications.append(struct.pack('<BHBBB', 1, len(body) + 5, 0x80, 0x0a, self.client) + body)
+                if is_menu:
+                    self.cached_read = True
+                    self.configuration_changed = False
         result, self.indications = self.indications, []
         return result
 

@@ -94,6 +94,20 @@ class ProactiveCommandTest(unittest.TestCase):
         self.assertEqual(frames[0][4:7], b'\x0a\x04\x04')
         self.assertIn(proactive_command(event), frames[0])
 
+    def test_repeated_subscription_does_not_replay_menu_already_delivered(self):
+        uim = FakeUIM()
+        cat = CAT(uim)
+        event = '+ZUPCI: 37,1,0,6553544B2E6D65,1,240,,,50726F66696C6573,,0'
+        cat.request(1, 1, {0x10: b'\x08'})
+        cat.request(1, 0x2d, {1: b'\x05', 0x10: b'\x01\x09'})
+        uim.at.stk_event(event)
+        self.assertEqual(len(cat.process_notifications()), 1)
+        cat.request(1, 1, {0x10: b'\x08'})
+        self.assertEqual(cat.process_notifications(), [])
+        cat.release(1)
+        cat.request(1, 1, {0x10: b'\x08'})
+        self.assertEqual(len(cat.process_notifications()), 1)
+
     def test_cat_envelope_and_terminal_response_use_zsim(self):
         uim = FakeUIM()
         cat = CAT(uim)
