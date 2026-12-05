@@ -1,8 +1,10 @@
 import unittest
 import struct
 import queue
+from unittest.mock import patch
 
 from zxic_qmi.stk import CAT, proactive_command
+from zxic_qmi.__main__ import main
 
 
 class FakeUIM:
@@ -16,6 +18,31 @@ class FakeUIM:
 
 
 class ProactiveCommandTest(unittest.TestCase):
+    def test_usb_open_notifications_reach_cat_queue(self):
+        event = '+ZUPCI: 37,1,0,6553544B2E6D65,1,240,,,50726F66696C6573,,0'
+
+        class FakeAT:
+            def __enter__(self):
+                self.stk_event(event)  # USBAT reads its initial buffer during open.
+                return self
+
+            def __exit__(self, *_args):
+                pass
+
+            def start_atr_notifications(self):
+                raise RuntimeError('stop after USB open')
+
+        at = FakeAT()
+        with patch('sys.argv', ['zxic_qmi', '--device', '3-4']), \
+             patch('zxic_qmi.__main__.USBAT', return_value=at), \
+             self.assertRaisesRegex(RuntimeError, 'stop after USB open'):
+            main()
+        notifications = at.stk_event.__self__
+        cat = CAT(FakeUIM(), notifications)
+        cat.process_notifications()
+        cat.request(4, 1, {0x10: b'\x08\x00\x00\x00'})
+        self.assertIn(proactive_command(event), cat.process_notifications()[0])
+
     def test_events_captured_before_cat_initialization_are_retained(self):
         uim = FakeUIM()
         notifications = queue.SimpleQueue()

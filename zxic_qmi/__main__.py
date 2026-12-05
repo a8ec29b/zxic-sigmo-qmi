@@ -41,9 +41,10 @@ def main():
     parser.add_argument('--experimental-ims-relay', type=Path, help='JSON configuration for the ADB IMS relay')
     args = parser.parse_args()
     signal.signal(signal.SIGTERM, lambda *_: raise_exit())
-    with USBAT(args.device) as at:
-        stk_notifications = queue.SimpleQueue()
-        at.stk_event = stk_notifications.put
+    stk_notifications = queue.SimpleQueue()
+    at = USBAT(args.device)
+    at.stk_event = stk_notifications.put
+    with at:
         at.start_atr_notifications()
         os.makedirs(os.path.dirname(os.path.abspath(args.auth_db)), exist_ok=True)
         uim, dms, nas = UIM(at, args.auth_db, args.sim_command), DMS(at), NAS(at)
