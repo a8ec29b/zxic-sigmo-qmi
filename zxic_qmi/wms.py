@@ -4,6 +4,7 @@ import logging
 import queue
 import sqlite3
 import struct
+import time
 
 from .uim import Malformed, Unsupported, _one
 
@@ -78,6 +79,7 @@ class WMS:
         self.at.sms_event = self.notifications.put
         self.clients = set()
         self.original_cnmi = None
+        self.sms_retry_at = 0
 
     def release(self, client):
         if client not in self.clients:
@@ -108,19 +110,39 @@ class WMS:
 
     def process_notifications(self):
         result = []
+        if time.monotonic() < self.sms_retry_at:
+            return result
         while not self.notifications.empty():
             kind, value = self.notifications.get()
-            if kind == 'direct':
+            if kind in ('direct', 'direct_retry'):
+                identity = None
+                if kind == 'direct_retry':
+                    value, identity = value
                 if not value or len(value) <= value[0] + 1:
                     logging.warning('invalid direct SMS PDU')
                     continue
+                if kind == 'direct':
+                    try:
+                        identity = self._identity()
+                    except RuntimeError as error:
+                        logging.warning('cannot associate received SMS with a SIM: %s', error)
                 try:
-                    identity = self._identity()
-                except RuntimeError as error:
-                    logging.warning('cannot associate received SMS with a SIM: %s', error)
-                    self._store(1, value, None)
+                    index = self._store(1, value, identity)
+                except sqlite3.Error as error:
+                    logging.warning('cannot persist received SMS; will retry: %s', error)
+                    self.notifications.put(('direct_retry', (value, identity)))
+                    self.sms_retry_at = time.monotonic() + 1
+                    break
+                if identity is None:
                     continue
-                data = struct.pack('<BI', 1, self._store(1, value, identity))
+                if kind == 'direct_retry':
+                    try:
+                        current_identity = self._identity()
+                    except RuntimeError:
+                        continue
+                    if identity != current_identity:
+                        continue
+                data = struct.pack('<BI', 1, index)
                 tag = 0x10
             else:
                 match = re.fullmatch(r'\+CMTI:\s*"(SM|ME)"\s*,\s*(\d+)', value)

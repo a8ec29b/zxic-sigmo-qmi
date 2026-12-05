@@ -275,6 +275,26 @@ class WMSTest(unittest.TestCase):
         self.assertEqual(self.send(0x31, [(1, b'\x01')])[1], struct.pack('<I', 1) + index + b'\x01')
         self.assertEqual(self.wms.db.execute('SELECT count(*) FROM messages WHERE iccid IS NULL').fetchone()[0], 1)
 
+    def test_received_sms_retries_after_database_error(self):
+        self.send(1, [(0x10, b'\x01')])
+        pdu = bytes.fromhex('00010203')
+        self.at.sms_event(('direct', pdu))
+        store = self.wms._store
+        attempts = []
+        def fail_once(*args):
+            attempts.append(args)
+            if len(attempts) == 1:
+                raise sqlite3.OperationalError('disk full')
+            return store(*args)
+        with patch.object(self.wms, '_store', side_effect=fail_once), \
+             patch('zxic_qmi.wms.time.monotonic', side_effect=[0, 0, 0.5, 1]):
+            with self.assertLogs(level='WARNING'):
+                self.assertEqual(self.wms.process_notifications(), [])
+            self.identity = b'abcdefghij'
+            self.assertEqual(self.wms.process_notifications(), [])
+            self.assertEqual(self.wms.process_notifications(), [])
+        self.assertEqual(self.wms.db.execute('SELECT pdu, iccid FROM messages').fetchall(), [(pdu, b'1234567890')])
+
     def test_legacy_messages_are_preserved_without_assigning_a_sim(self):
         with tempfile.TemporaryDirectory() as directory:
             database = str(Path(directory) / 'wms.sqlite3')
