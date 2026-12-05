@@ -520,7 +520,7 @@ class WDS:
                                                authentication, username, password, pdp_type)
             return [(1, bytes((0, 128 + 2 * index + (pdp_type == 'IPv6'))))]
         if message == 0x28 and self.direct_profiles is not None:
-            if set(tlvs) - {1, 0x11, 0x14} or not ({0x11, 0x14} & set(tlvs)):
+            if set(tlvs) - {1, 0x10, 0x11, 0x14} or not ({0x10, 0x11, 0x14} & set(tlvs)):
                 raise Unsupported()
             profile = tlvs[1]
             if len(profile) != 2 or (0x11 in tlvs and len(tlvs[0x11]) != 1):
@@ -532,7 +532,8 @@ class WDS:
             if 0x11 in tlvs and pdp_type is None:
                 raise Unsupported()
             apn = tlvs[0x14].decode('ascii') if 0x14 in tlvs else None
-            self.direct_profiles.update_profile(profile[1], apn, pdp_type)
+            name = tlvs[0x10].decode('utf-8') if 0x10 in tlvs else None
+            self.direct_profiles.update_profile(profile[1], apn, pdp_type, name)
             return []
         if message == 0x28 and self.vendor_control is not None:
             if set(tlvs) - {1, 0x10, 0x11, 0x14, 0x1b, 0x1c, 0x1d}:

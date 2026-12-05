@@ -370,6 +370,10 @@ class DirectPDPTest(unittest.TestCase):
             restarted.update_profile(3, 'internet')
             definition = context_definitions(at.at('AT+CGDCONT?'))[1]
             self.assertEqual(restarted.profile_name(definition), 'wwan-go-3')
+            restarted.update_profile(3, name='renamed')
+            self.assertEqual(restarted.profile_name(definition), 'renamed')
+            restarted.update_profile(3, name='')
+            self.assertEqual(restarted.profile_name(definition), '')
             at.apn = 'external'
             self.assertEqual(restarted.profile_name(context_definitions(at.at('AT+CGDCONT?'))[1]), '')
             at.apn = 'internet'

@@ -128,7 +128,7 @@ class DirectPDPActivator(IMSActivator):
                 db.execute('DELETE FROM names WHERE imei=? AND cid=?', (imei, cid))
         self.pending.remove(cid)
 
-    def update_profile(self, cid, apn=None, pdp_type=None):
+    def update_profile(self, cid, apn=None, pdp_type=None, name=None):
         if cid not in self.interfaces or cid in self.pending or cid in self.created:
             raise RuntimeError('PDP profile is not available for modification')
         if context_activity(self.at.at('AT+CGACT?')).get(cid) is not False:
@@ -152,6 +152,16 @@ class DirectPDPActivator(IMSActivator):
             raise ValueError('invalid data APN')
         if pdp_type not in ('IP', 'IPV6', 'IPV4V6'):
             raise ValueError('unsupported PDP type')
+        if name is not None and len(name.encode('utf-8')) > 255:
+            raise ValueError('profile name is too long')
+        if name is not None:
+            with self._profile_store():
+                pass
+        if name is not None and apn == row[2] and pdp_type == row[1].upper():
+            with self._profile_store() as (db, imei):
+                db.execute('INSERT OR REPLACE INTO names VALUES (?,?,?,?,?)',
+                           (imei, cid, apn, pdp_type, name))
+            return
         parameters = ','.join(value.strip() for value in row[4:])
         self.at.at(f'AT+CGDCONT={cid},"{pdp_type}","{apn}",,{parameters}')
         response = self.at.at('AT+CGDCONT?')
@@ -162,10 +172,10 @@ class DirectPDPActivator(IMSActivator):
                 (matches[0][1].upper(), matches[0][2]) != (pdp_type, apn) or
                 [v.strip() for v in matches[0][4:]] != [v.strip() for v in row[4:]]):
             raise RuntimeError('PDP profile modification was not confirmed')
-        if original_name:
+        if name is not None or original_name:
             with self._profile_store() as (db, imei):
-                db.execute('UPDATE names SET apn=?, pdp_type=? WHERE imei=? AND cid=?',
-                           (apn, pdp_type, imei, cid))
+                db.execute('INSERT OR REPLACE INTO names VALUES (?,?,?,?,?)',
+                           (imei, cid, apn, pdp_type, original_name if name is None else name))
 
     def acquire_data(self, apn, cid=None, family=None):
         if family != 4 or not apn or apn.casefold() == 'ims':

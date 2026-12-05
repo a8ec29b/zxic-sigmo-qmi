@@ -59,7 +59,9 @@ class WDSTest(unittest.TestCase):
         control = Mock()
         wds = WDS(AT(), direct_profiles=control)
         self.assertEqual(wds.request(1, 0x28, {1: b'\0\x03', 0x14: b'internet', 0x11: b'\x03'}), [])
-        control.update_profile.assert_called_once_with(3, 'internet', 'IPV4V6')
+        control.update_profile.assert_called_once_with(3, 'internet', 'IPV4V6', None)
+        wds.request(1, 0x28, {1: b'\0\x03', 0x10: b'new name'})
+        control.update_profile.assert_called_with(3, None, None, 'new name')
         with self.assertRaises(Unsupported):
             wds.request(1, 0x28, {1: b'\0\x03', 0x1d: b'\x01'})
 
