@@ -24,4 +24,6 @@
 
 当前测试固件可用 `pkexec python3 "$PWD/scripts/rpm-takeover.py" ADB序列号` 临时停止厂商后台并接管两个 USB AT 口。程序运行期间需要保持主机和 ADB 连接；正常停止、心跳丢失或转发器退出会触发设备重启，恢复厂商后台，也会中断当前网络。该实验不修改开机配置，当前固件之外的 RPM/TTY 映射未经验证，且没有消除设备启动后、接管前的厂商短信抢收窗口。直接 PDP 转发需另行配置，见 `docs/integration.md`。
 
-桥接管理器还提供 `scripts/bridge-control.py takeover-start`、`takeover-status` 和 `takeover-stop` 管理临时接管。启动前须配置 `direct_pdp`，并确认 USB 序列号与 ADB 序列号一致。配置 `direct_pdp` 后，管理器会自动接管，成功后才启动桥接；接管失效时停止桥接，并在 USB 重新枚举后再次尝试。也可用 `--auto-takeover` 显式启用。手动 `takeover-stop` 会关闭本次自动接管并重启设备恢复原厂服务；手动 `takeover-start` 可重新启用。五分钟内尝试三次后自动接管会暂停，需检查日志并手动启动。自动接管的核心流程已用实机及临时测试程序验证，完整管理器启动与物理拔插恢复尚未验证；不要同时运行独立接管程序。
+桥接管理器还提供 `scripts/bridge-control.py takeover-start`、`takeover-status` 和 `takeover-stop` 管理临时接管。启动前须配置 `direct_pdp`，并确认 USB 序列号与 ADB 序列号一致。配置 `direct_pdp` 后，管理器会自动接管，成功后才启动桥接；接管失效时停止桥接，并在 USB 重新枚举后再次尝试。也可用 `--auto-takeover` 显式启用。手动 `takeover-stop` 会关闭本次自动接管并重启设备恢复原厂服务；手动 `takeover-start` 可重新启用。五分钟内尝试三次后自动接管会暂停，需检查日志并手动启动。不要同时运行独立接管程序。
+
+当前实测的 MF761W 固件在厂商后台停止后不能用 `CGMM` 和 `CGMR` 读取型号与固件版本；其直接模式需在 `direct_pdp` 中设置 `"cpnv_identity": true`，使用固件特定的只读 NV 回退，否则 Sigmo 无法发现设备。这个选项和 CID 到设备接口的映射只能在对应固件上确认后使用。当前设备的映射为 `"interfaces": {"2": "wan2", "3": "wan3"}`，不代表其他设备相同。新版管理器已实测自动启动接管、设备端转发器异常退出后的恢复以及手动停止和重新启用；物理拔插、直接模式下数据及基带短信业务仍需验证。
