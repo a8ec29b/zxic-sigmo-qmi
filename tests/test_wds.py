@@ -245,12 +245,15 @@ class WDSTest(unittest.TestCase):
                 activator.release.assert_called_once_with(2, 'wan2', address.ip)
 
         FailedRelay.start_cleanup_complete = False
+        FailedRelay.cid = 2
         activator = Mock()
         wds = WDS(AT(), relay_factory=FailedRelay, activator=activator)
         wds.bindings[1] = 2
         with self.assertRaisesRegex(RuntimeError, 'relay failed'):
             wds.request(1, 0x20, {0x14: b'ims'})
         activator.release.assert_not_called()
+        wds.shutdown()
+        activator.retry_unattached.assert_called_once_with({2})
 
     def test_replacing_stopped_relay_releases_its_pdp(self):
         context, = runtime_contexts('+CGCONTRDP: 2,6,"ims","fe80::1"')

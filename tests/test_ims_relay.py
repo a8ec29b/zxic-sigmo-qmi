@@ -1,4 +1,5 @@
 import ipaddress
+import io
 import subprocess
 import unittest
 from types import SimpleNamespace
@@ -6,6 +7,8 @@ from unittest.mock import MagicMock, patch
 
 from zxic_qmi.ims_relay import IMSRelay, RelayResources, network_in_routes
 from zxic_qmi.pdp import runtime_contexts
+
+wait_remote = IMSRelay.wait_remote
 
 
 def device_output(output, mtu='1400'):
@@ -22,6 +25,38 @@ class IMSRelayTests(unittest.TestCase):
         patcher = patch('zxic_qmi.ims_relay.device_command', side_effect=device)
         patcher.start()
         self.addCleanup(patcher.stop)
+        patcher = patch.object(IMSRelay, 'wait_remote')
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        patcher = patch('zxic_qmi.ims_relay.tempfile.TemporaryFile')
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_relay_exit_requires_device_cleanup_status(self):
+        remote = MagicMock()
+        wait_remote(remote, io.BytesIO(b'ZXIC_RELAY_CLEANUP:0\nZXIC_RELAY_STATUS:7\n'))
+        for output in (b'', b'ZXIC_RELAY_STATUS:0\n',
+                       b'ZXIC_RELAY_CLEANUP:1\nZXIC_RELAY_STATUS:0\n', b'ZXIC_RELAY_CLEANUP:0\n'):
+            with self.subTest(output=output), self.assertRaisesRegex(RuntimeError, 'cleanup'):
+                wait_remote(remote, io.BytesIO(output))
+
+    def test_unconfirmed_cleanup_keeps_resources_and_close_fails(self):
+        resources, pool = MagicMock(), MagicMock()
+        relay = IMSRelay(MagicMock(), 'serial', '192.0.2.1', '192.0.2.2', 1234,
+                         router_pool=pool, resources=resources)
+        relay.local = ipaddress.IPv6Interface('2001:db8::1/64')
+        relay.remote = MagicMock()
+        relay.remote_output = MagicMock()
+        relay.udp = MagicMock()
+        relay.mux, relay.cid, relay.port = 1, 2, 1234
+        relay.stop_event.set()
+        IMSRelay.wait_remote.side_effect = RuntimeError('missing status')
+        relay._pump()
+        resources.release.assert_not_called()
+        relay.thread = MagicMock()
+        relay.thread.is_alive.return_value = False
+        with self.assertRaisesRegex(RuntimeError, 'cleanup is unconfirmed'):
+            relay.close()
 
     def test_missing_host_address_does_not_activate_pdp(self):
         activator = MagicMock()
@@ -69,6 +104,7 @@ class IMSRelayTests(unittest.TestCase):
         relay = IMSRelay(MagicMock(), 'serial', '192.0.2.1', '192.0.2.2', 1234, router_pool=pool)
         relay.local = ipaddress.IPv6Interface('2001:db8::1/64')
         relay.remote = MagicMock()
+        relay.remote_output = MagicMock()
         relay.udp = MagicMock()
         relay.mux = 2
         relay.cid = 2
@@ -386,7 +422,7 @@ class IMSRelayTests(unittest.TestCase):
                 relay.start(1)
         udp.send.assert_called_once_with(b'ZXIC0' + address.ip.packed)
         udp.close.assert_called_once()
-        remote.wait.assert_called_once_with(timeout=5)
+        IMSRelay.wait_remote.assert_called_once()
         self.assertTrue(relay.start_cleanup_complete)
 
 

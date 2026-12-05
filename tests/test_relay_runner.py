@@ -10,6 +10,22 @@ RUNNER = Path(__file__).parents[1] / 'device/ipv6_relay_run.sh'
 
 
 class RelayRunnerTest(unittest.TestCase):
+    def test_cleanup_failure_is_reported_after_remaining_rules_are_removed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            commands = root / 'commands'
+            iptables = root / 'ip6tables'
+            iptables.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$COMMANDS"\n[ "$1" != -D ]\n')
+            iptables.chmod(0o755)
+            relay = root / 'relay'
+            relay.write_text('#!/bin/sh\nexit 0\n')
+            relay.chmod(0o755)
+            env = dict(os.environ, IP6TABLES=str(iptables), COMMANDS=str(commands))
+            result = subprocess.run(['sh', str(RUNNER), str(relay), 'wan2', '192.0.2.1',
+                                     '46001', '192.0.2.2', '20010db8000000000000000000000001'], env=env)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertTrue(commands.read_text().splitlines()[-1].startswith('-X '))
+
     def test_termination_stops_relay_and_removes_rule(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -2,9 +2,11 @@
 import ipaddress
 import logging
 from pathlib import Path
+import re
 import shlex
 import socket
 import subprocess
+import tempfile
 import threading
 import time
 
@@ -77,6 +79,7 @@ class IMSRelay:
         self.statistics = (0, 0, 0, 0)
         self.stop_event = threading.Event()
         self.start_cleanup_complete = False
+        self.cleanup_error = None
 
     def device(self, *args):
         return device_command(self.serial, args, timeout=5)
@@ -212,7 +215,7 @@ class IMSRelay:
             self.start_cleanup_complete = True
             raise
         suffix = f'-{self.port}'
-        remote = udp = None
+        remote = udp = output = None
         connected = False
         try:
             deploy = Path(__file__).resolve().parent.parent / 'scripts' / ('deploy-tun-relay.sh' if shared else 'deploy-ims-relay.sh')
@@ -228,8 +231,10 @@ class IMSRelay:
             else:
                 args = [f'/tmp/zxic-ipv6-relay-run{suffix}.sh', f'/tmp/zxic-ipv6-relay-arm{suffix}',
                         self.interface, self.peer, str(self.port), self.host, self.local.ip.packed.hex()]
-            command = shlex.join(args) + '; status=$?; echo "device IP relay exit status: $status" >&2; exit "$status"'
-            remote = self.remote = subprocess.Popen(self.adb + ['shell', command])
+            command = (shlex.join(args) + '; status=$?; echo "device IP relay exit status: $status" >&2; '
+                       'printf "\\nZXIC_RELAY_STATUS:%s\\n" "$status"; exit "$status"')
+            output = self.remote_output = tempfile.TemporaryFile()
+            remote = self.remote = subprocess.Popen(self.adb + ['shell', command], stdout=output)
             udp = self.udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             udp.bind((self.host, 0))
             udp.connect((self.peer, self.port))
@@ -246,22 +251,39 @@ class IMSRelay:
                     except OSError:
                         pass
                 udp.close()
+            cleanup_confirmed = remote is None
             if remote is not None:
                 if remote.poll() is not None:
                     logging.warning('ADB session for device IMS relay exited during startup: %s', remote.returncode)
                 try:
-                    remote.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    remote.terminate()
-                    remote.wait(timeout=5)
-            self.resources.release(self.cid, self.local.ip, self.port)
-            self.start_cleanup_complete = True
+                    self.wait_remote(remote, output)
+                    cleanup_confirmed = True
+                except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+                    logging.warning('cannot confirm device relay cleanup: %s', error)
+            if output is not None:
+                output.close()
+            if cleanup_confirmed:
+                self.resources.release(self.cid, self.local.ip, self.port)
+                self.start_cleanup_complete = True
             raise
         self.mux = mux
         self.running = True
         self.thread = threading.Thread(target=self._pump, daemon=True)
         self.thread.start()
         return context, self.local
+
+    @staticmethod
+    def wait_remote(remote, output):
+        try:
+            remote.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            remote.terminate()
+            remote.wait(timeout=5)
+        output.seek(0)
+        result = output.read().decode('utf-8', 'replace')
+        if (not re.search(r'(?:^|\n)ZXIC_RELAY_CLEANUP:0\s*(?:\n|$)', result) or
+                not re.search(r'(?:^|\n)ZXIC_RELAY_STATUS:\d+\s*$', result)):
+            raise RuntimeError('device relay did not confirm successful cleanup')
 
     def _count(self, sent, received):
         tx_packets, rx_packets, tx_bytes, rx_bytes = self.statistics
@@ -290,14 +312,19 @@ class IMSRelay:
                 pass
             self.udp.close()
             try:
-                self.remote.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                self.remote.terminate()
-                self.remote.wait(timeout=5)
-            self.resources.release(self.cid, self.local.ip, self.port)
+                self.wait_remote(self.remote, self.remote_output)
+            except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+                self.cleanup_error = error
+                logging.warning('cannot confirm device relay cleanup: %s', error)
+            finally:
+                self.remote_output.close()
+            if self.cleanup_error is None:
+                self.resources.release(self.cid, self.local.ip, self.port)
 
     def close(self):
         self.stop_event.set()
         self.thread.join(timeout=12)
         if self.thread.is_alive():
             raise RuntimeError('IMS relay did not stop')
+        if self.cleanup_error is not None:
+            raise RuntimeError('device relay cleanup is unconfirmed') from self.cleanup_error

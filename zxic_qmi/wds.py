@@ -26,6 +26,7 @@ class WDS:
         self.activator = activator
         self.direct_profiles = direct_profiles
         self.sessions = {}
+        self.uncertain_relays = set()
         self.next_handle = 1
         self.disconnected = set()
         self.next_status_poll = 0
@@ -208,7 +209,7 @@ class WDS:
             self.release(client)
         retry = getattr(self.activator, 'retry_unattached', None)
         if retry is not None:
-            retry({session[2].cid for session in self.sessions.values()})
+            retry({session[2].cid for session in self.sessions.values()} | self.uncertain_relays)
 
     def live_session(self, client):
         session = self.sessions.get(client)
@@ -343,6 +344,8 @@ class WDS:
                         self.release_pdp(relay.context.cid, relay.interface, relay.local.ip)
                     except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as cleanup_error:
                         logging.warning('cannot release IMS PDP after relay failure: %s', cleanup_error)
+                elif isinstance(getattr(relay, 'cid', None), int):
+                    self.uncertain_relays.add(relay.cid)
                 if isinstance(error, (OSError, subprocess.SubprocessError, TimeoutError)):
                     raise RuntimeError(f'cannot start IMS relay: {type(error).__name__}: {error}') from error
                 raise

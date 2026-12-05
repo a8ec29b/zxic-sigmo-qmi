@@ -31,17 +31,20 @@ attached=0
 child=
 
 cleanup() {
+    cleanup_failed=0
     if [ -n "$child" ]; then
         kill "$child" 2>/dev/null || :
         wait "$child" 2>/dev/null || :
     fi
     if [ "$attached" -eq 1 ]; then
-        "$iptables" -D INPUT -i "$wan" -d "$address" -j "$chain"
+        "$iptables" -D INPUT -i "$wan" -d "$address" -j "$chain" || cleanup_failed=1
     fi
     if [ "$created" -eq 1 ]; then
-        "$iptables" -F "$chain"
-        "$iptables" -X "$chain"
+        "$iptables" -F "$chain" || cleanup_failed=1
+        "$iptables" -X "$chain" || cleanup_failed=1
     fi
+    command printf 'ZXIC_RELAY_CLEANUP:%s\n' "$cleanup_failed"
+    [ "$cleanup_failed" -eq 0 ]
 }
 trap cleanup EXIT
 trap 'exit 129' HUP
