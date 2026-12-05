@@ -322,6 +322,23 @@ class SupervisorTest(unittest.TestCase):
             os.write(supervisor.event_write, b'ready\n')
             self.assertTrue(supervisor.events())
 
+    def test_manual_restart_does_not_restart_sigmo_started_after_bridge_restart(self):
+        child = Mock(pid=42)
+        child.poll.return_value = None
+        with patch.object(module.subprocess, 'Popen', return_value=child):
+            supervisor = module.Supervisor(Path('/bridge'), '3-4', None)
+            self.addCleanup(os.close, supervisor.event_read)
+            self.addCleanup(os.close, supervisor.event_write)
+            supervisor.start()
+            os.write(supervisor.event_write, b'ready\n')
+            sigmo = Mock()
+            sigmo.status.return_value = {'running': False}
+            module.restart_bridge(supervisor, sigmo)
+            sigmo.status.return_value = {'running': True}
+            os.write(supervisor.event_write, b'ready\n')
+            module.recover_sigmo(supervisor, sigmo, StringIO())
+            sigmo.begin_recovery.assert_not_called()
+
     def test_sigmo_runs_as_user_with_network_and_raw_socket_capabilities(self):
         user = Mock(pw_uid=1000, pw_gid=1001, pw_name='tester', pw_dir='/home/tester')
         child = Mock(pid=43)

@@ -325,6 +325,14 @@ def recover_sigmo(supervisor, sigmo, log):
         print(f'桥接恢复后重启 Sigmo 失败：{error}', file=log, flush=True)
 
 
+def restart_bridge(supervisor, sigmo):
+    sigmo_was_running = sigmo is not None and sigmo.status()['running']
+    result = supervisor.restart()
+    if not sigmo_was_running:
+        supervisor.recovering = False
+    return result
+
+
 def recover_takeover(takeover, supervisor, sigmo, log, require_takeover=False):
     was_ready = takeover.ready
     became_ready = takeover.events()
@@ -435,7 +443,7 @@ def main():
                         elif command == 'restart':
                             if automatic and (pending_stop.requested or not takeover.ready):
                                 raise RuntimeError('设备尚未接管，无法启动直接模式桥接')
-                            result = supervisor.restart()
+                            result = restart_bridge(supervisor, sigmo)
                         elif command in ('sigmo-status', 'sigmo-start', 'sigmo-stop', 'sigmo-restart') and sigmo:
                             if automatic and command in ('sigmo-start', 'sigmo-restart') and (pending_stop.requested or not takeover.ready):
                                 raise RuntimeError('设备尚未接管，无法启动 Sigmo')
