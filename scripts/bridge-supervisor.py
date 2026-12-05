@@ -20,6 +20,7 @@ class Supervisor:
         self.script, self.device, self.log = script, device, log
         self.sim_command = sim_command
         self.child = None
+        self.stopping = False
         self.event_read, self.event_write = os.pipe()
         os.set_blocking(self.event_read, False)
         self.event_buffer = b''
@@ -52,11 +53,14 @@ class Supervisor:
         self.child = subprocess.Popen([str(self.script), self.device, '--sim-command', self.sim_command], stdout=self.log,
                                       stderr=subprocess.STDOUT, start_new_session=True, env=env,
                                       pass_fds=(self.event_write,))
+        self.stopping = False
         return self.status()
 
     def stop(self):
         if self.child is not None and self.child.poll() is None:
-            self.child.terminate()
+            if not self.stopping:
+                self.child.terminate()
+                self.stopping = True
             self.child.wait(timeout=30)
         self.events()
         if self.ready:
@@ -249,6 +253,7 @@ class AutomaticTakeover:
         self.clock = clock
         self.enabled = True
         self.last_device = None
+        self.serial = None
         self.attempts = []
 
     def poll(self, takeover, supervisor, log):
@@ -256,10 +261,14 @@ class AutomaticTakeover:
             return
         path = Path('/sys/bus/usb/devices') / self.device
         try:
+            if (path / 'idVendor').read_text().strip().lower() != '19d2':
+                return
             identity = ((path / 'busnum').read_text().strip(),
                         (path / 'devnum').read_text().strip())
             serial = (path / 'serial').read_text().strip()
         except OSError:
+            return
+        if not serial or (self.serial is not None and serial != self.serial):
             return
         if identity == self.last_device:
             return
@@ -269,6 +278,7 @@ class AutomaticTakeover:
             return
         if adb.returncode != 0 or adb.stdout.strip() != 'device':
             return
+        self.serial = serial
         self.attempts = [when for when in self.attempts if self.clock() - when < 300]
         if len(self.attempts) >= 3:
             self.enabled = False
@@ -307,7 +317,7 @@ def recover_sigmo(supervisor, sigmo, log):
 def recover_takeover(takeover, supervisor, sigmo, log, require_takeover=False):
     was_ready = takeover.ready
     became_ready = takeover.events()
-    if require_takeover and was_ready and not takeover.ready:
+    if require_takeover and not takeover.ready and (was_ready or supervisor.status()['running']):
         if sigmo:
             sigmo.begin_recovery()
         supervisor.stop()

@@ -4,6 +4,7 @@ import sys
 from io import StringIO
 from pathlib import Path
 import tempfile
+import subprocess
 import unittest
 from unittest.mock import Mock, patch
 
@@ -31,7 +32,7 @@ class SupervisorTest(unittest.TestCase):
         takeover, bridge, log = Mock(), Mock(), StringIO()
         takeover.status.return_value = {'running': False}
         bridge.ready = False
-        identity = {'busnum': '3', 'devnum': '10', 'serial': 'test'}
+        identity = {'idVendor': '19d2', 'busnum': '3', 'devnum': '10', 'serial': 'test'}
         with patch.object(Path, 'read_text', lambda path: identity[path.name]), \
              patch.object(module.subprocess, 'run', return_value=Mock(returncode=0, stdout='device\n')):
             auto.poll(takeover, bridge, log)
@@ -49,7 +50,7 @@ class SupervisorTest(unittest.TestCase):
         auto = module.AutomaticTakeover('3-4', clock=lambda: 100)
         takeover, bridge, log = Mock(), Mock(ready=True), StringIO()
         takeover.status.return_value = {'running': False}
-        identity = {'busnum': '3', 'devnum': '10', 'serial': 'test'}
+        identity = {'idVendor': '19d2', 'busnum': '3', 'devnum': '10', 'serial': 'test'}
         with patch.object(Path, 'read_text', lambda path: identity[path.name]), \
              patch.object(module.subprocess, 'run', return_value=Mock(returncode=0, stdout='device\n')):
             for number in range(10, 14):
@@ -63,7 +64,7 @@ class SupervisorTest(unittest.TestCase):
         takeover, bridge, log = Mock(), Mock(ready=True), StringIO()
         takeover.status.return_value = {'running': False}
         takeover.start.side_effect = RuntimeError('configuration unavailable')
-        with patch.object(Path, 'read_text', lambda path: {'busnum': '3', 'devnum': '10', 'serial': 'test'}[path.name]), \
+        with patch.object(Path, 'read_text', lambda path: {'idVendor': '19d2', 'busnum': '3', 'devnum': '10', 'serial': 'test'}[path.name]), \
              patch.object(module.subprocess, 'run', return_value=Mock(returncode=0, stdout='device\n')):
             auto.poll(takeover, bridge, log)
             auto.poll(takeover, bridge, log)
@@ -75,12 +76,34 @@ class SupervisorTest(unittest.TestCase):
         takeover, bridge, log = Mock(), Mock(), StringIO()
         takeover.status.return_value = {'running': False}
         responses = [Mock(returncode=1, stdout=''), Mock(returncode=0, stdout='device\n')]
-        with patch.object(Path, 'read_text', lambda path: {'busnum': '3', 'devnum': '10', 'serial': 'test'}[path.name]), \
+        with patch.object(Path, 'read_text', lambda path: {'idVendor': '19d2', 'busnum': '3', 'devnum': '10', 'serial': 'test'}[path.name]), \
              patch.object(module.subprocess, 'run', side_effect=responses):
             auto.poll(takeover, bridge, log)
             takeover.start.assert_not_called()
             auto.poll(takeover, bridge, log)
             takeover.start.assert_called_once()
+
+    def test_automatic_takeover_does_not_target_other_usb_vendor(self):
+        auto = module.AutomaticTakeover('3-4')
+        takeover, bridge, log = Mock(), Mock(), StringIO()
+        takeover.status.return_value = {'running': False}
+        with patch.object(Path, 'read_text', return_value='1234'), \
+             patch.object(module.subprocess, 'run') as adb:
+            auto.poll(takeover, bridge, log)
+        adb.assert_not_called()
+        takeover.start.assert_not_called()
+
+    def test_automatic_takeover_keeps_first_device_identity_after_replug(self):
+        auto = module.AutomaticTakeover('3-4')
+        takeover, bridge, log = Mock(), Mock(), StringIO()
+        takeover.status.return_value = {'running': False}
+        identity = {'idVendor': '19d2', 'busnum': '3', 'devnum': '10', 'serial': 'first'}
+        with patch.object(Path, 'read_text', lambda path: identity[path.name]), \
+             patch.object(module.subprocess, 'run', return_value=Mock(returncode=0, stdout='device\n')):
+            auto.poll(takeover, bridge, log)
+            identity.update(devnum='11', serial='different')
+            auto.poll(takeover, bridge, log)
+        takeover.start.assert_called_once()
 
     def test_takeover_does_not_stop_vendor_after_owner_exits_during_deployment(self):
         with patch.object(sys, 'argv', ['rpm-takeover.py', 'serial']), \
@@ -138,6 +161,29 @@ class SupervisorTest(unittest.TestCase):
         sigmo.begin_recovery.assert_called_once()
         supervisor.stop.assert_called_once()
         supervisor.restart.assert_not_called()
+
+    def test_lost_takeover_retries_stopping_bridge_after_timeout(self):
+        takeover, supervisor, log = Mock(), Mock(), StringIO()
+        takeover.ready = False
+        takeover.events.return_value = False
+        supervisor.status.return_value = {'running': True}
+        supervisor.stop.side_effect = [subprocess.TimeoutExpired('bridge', 30), None]
+        with self.assertRaises(subprocess.TimeoutExpired):
+            module.recover_takeover(takeover, supervisor, None, log, require_takeover=True)
+        module.recover_takeover(takeover, supervisor, None, log, require_takeover=True)
+        self.assertEqual(supervisor.stop.call_count, 2)
+
+    def test_bridge_stop_does_not_repeat_signal_after_timeout(self):
+        supervisor = module.Supervisor('/script', '3-4', StringIO())
+        self.addCleanup(os.close, supervisor.event_read)
+        self.addCleanup(os.close, supervisor.event_write)
+        supervisor.child = Mock()
+        supervisor.child.poll.return_value = None
+        supervisor.child.wait.side_effect = [subprocess.TimeoutExpired('bridge', 30), None]
+        with self.assertRaises(subprocess.TimeoutExpired):
+            supervisor.stop()
+        supervisor.stop()
+        supervisor.child.terminate.assert_called_once()
 
     def test_takeover_passes_owner_and_event_pipe_to_child(self):
         takeover = module.TakeoverSupervisor('3-4', None)
