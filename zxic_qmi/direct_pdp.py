@@ -347,8 +347,8 @@ class DirectPDPActivator(IMSActivator):
                 raise RuntimeError('cannot verify authentication of existing PDP')
 
     def acquire_data(self, apn, cid=None, family=None, authentication=None):
-        if family not in (4, 6) or not apn or apn.casefold() == 'ims':
-            raise RuntimeError('direct PDP requires an IPv4 or IPv6 data family')
+        if family not in (None, 4, 6) or not apn or apn.casefold() == 'ims':
+            raise RuntimeError('direct PDP requires a supported data family')
         return self._acquire(apn, cid, family, allow_create=self.create_profiles, authentication=authentication)
 
     def _acquire(self, apn, cid, family, allow_create, authentication=None):

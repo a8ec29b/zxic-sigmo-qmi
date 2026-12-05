@@ -70,6 +70,14 @@ class DirectPDPTest(unittest.TestCase):
         self.assertEqual(self.activator.created, {})
         self.assertNotIn('AT+CGDCONT=3', self.at.commands)
 
+    def test_unspecified_data_family_uses_available_ipv4(self):
+        with patch.object(self.activator, 'device', side_effect=self.device):
+            contexts = self.activator.acquire_data('cmhk')
+            self.assertEqual(contexts[0][1].local, ipaddress.IPv4Address('10.1.2.3'))
+            self.assertTrue(self.address and self.up and self.at.active)
+            self.activator.release(3, 'wan3', contexts[0][1].local)
+        self.assertFalse(self.address or self.up or self.at.active)
+
     def test_authentication_lifecycle_and_dual_stack_consistency(self):
         class AuthAT(AT):
             def __init__(self):
@@ -162,10 +170,13 @@ class DirectPDPTest(unittest.TestCase):
     def test_ims_unspecified_family_uses_available_ipv6(self):
         self._check_ipv6_activation(ims=True)
 
+    def test_data_unspecified_family_uses_available_ipv6(self):
+        self._check_ipv6_activation(automatic=True)
+
     def test_ipv6_address_timeout_after_success_is_cleaned(self):
         self._check_ipv6_activation(fail='address')
 
-    def _check_ipv6_activation(self, fail=False, ims=False):
+    def _check_ipv6_activation(self, fail=False, ims=False, automatic=False):
         original = self.at.at
         addresses = set()
         def at(command, timeout=None):
@@ -195,7 +206,7 @@ class DirectPDPTest(unittest.TestCase):
                     self.activator.acquire_data('cmhk', family=6)
             else:
                 contexts = (self.activator.acquire_ims(3, None) if ims else
-                            self.activator.acquire_data('cmhk', family=6))
+                            self.activator.acquire_data('cmhk', family=None if automatic else 6))
                 self.assertEqual(contexts[0][1].local, ipaddress.IPv6Address('fe80::1234'))
                 self.assertIn('2409:8934:4c8:104::1234/126', addresses)
                 self.activator.release(3, 'wan3', ipaddress.IPv6Address('2409:8934:4c8:104::1234'))
