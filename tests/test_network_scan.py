@@ -4,7 +4,7 @@ from unittest.mock import MagicMock, patch
 
 from test_uim import decode_response, request
 from zxic_qmi.dispatch import Dispatcher
-from zxic_qmi.network_scan import NetworkScan, apply_direct_mode, apply_direct_roaming, apply_mode, apply_roaming, attach_command, mode_selection, registration_command, roaming_selection, scan_tlvs
+from zxic_qmi.network_scan import NetworkScan, apply_direct_mode, apply_direct_roaming, apply_mode, apply_roaming, attach_command, mode_selection, registration_command, roaming_selection, run_at_command, scan_tlvs
 from zxic_qmi.qmux import Request
 from zxic_qmi.uim import Malformed, Unsupported
 
@@ -387,6 +387,49 @@ class NetworkScanTest(unittest.TestCase):
             self.assertIsNone(operation.request)
             self.assertFalse(operation.abandoned)
             operation.start(req)
+
+    def test_timed_out_network_command_remains_busy_until_late_terminal(self):
+        req = Request(3, 1, 9, 0x21, {})
+        now = [0]
+        with patch('zxic_qmi.network_scan.pathlib.Path.read_text', return_value='0581'), \
+                patch('zxic_qmi.network_scan.subprocess.Popen') as launch:
+            process = launch.return_value
+            process.poll.return_value = None
+            operation = NetworkScan('3-4', clock=lambda: now[0])
+            operation.start(req)
+            now[0] = 174
+            with self.assertLogs(level='WARNING'):
+                response = operation.poll()
+            self.assertEqual(decode_response(response[0])[2][2], struct.pack('<HH', 1, 3))
+            self.assertEqual(operation.poll(), [])
+            with self.assertRaisesRegex(RuntimeError, 'already in progress'):
+                operation.start(req)
+            process.poll.return_value = 1
+            process.returncode = 1
+            process.communicate.return_value = (b'', b'AT timeout')
+            with self.assertLogs(level='WARNING'):
+                self.assertEqual(operation.poll(), [])
+            self.assertIsNone(operation.request)
+            operation.start(req)
+
+    def test_timeout_waits_for_terminal_before_closing_at_interface(self):
+        class AT:
+            awaiting_terminal = False
+            reads = 0
+
+            def at(self, command, timeout):
+                self.awaiting_terminal = True
+                raise RuntimeError('timeout')
+
+            def read(self, timeout):
+                self.reads += 1
+                if self.reads == 2:
+                    self.awaiting_terminal = False
+
+        at = AT()
+        with self.assertRaisesRegex(RuntimeError, 'timeout'):
+            run_at_command(at, 'AT+COPS=?', 170)
+        self.assertEqual(at.reads, 2)
 
 
 if __name__ == '__main__':

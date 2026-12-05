@@ -245,8 +245,16 @@ def scan_tlvs(response):
     return [(0x10, entries), (0x11, radio_entries), (0x12, digits), (0x13, struct.pack('<I', 0))]
 
 
+def run_at_command(at, command, timeout):
+    try:
+        return at.at(command, timeout=timeout)
+    finally:
+        while at.awaiting_terminal:
+            at.read(500)
+
+
 class NetworkScan:
-    def __init__(self, device, mode_control=None, band_write=False, direct_network=False):
+    def __init__(self, device, mode_control=None, band_write=False, direct_network=False, clock=time.monotonic):
         self.device = device
         self.mode_control = mode_control
         self.band_write = band_write
@@ -254,6 +262,8 @@ class NetworkScan:
         self.process = None
         self.request = None
         self.abandoned = False
+        self.deadline = None
+        self.clock = clock
 
     def start(self, request):
         if (pathlib.Path('/sys/bus/usb/devices') / self.device / 'idProduct').read_text().strip() != '0581':
@@ -292,13 +302,21 @@ class NetworkScan:
         self.process = subprocess.Popen(arguments,
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.request = request
+        self.deadline = self.clock() + int(timeout) + 4 if command.startswith('AT+') else None
 
     def poll(self):
-        if self.process is None or self.process.poll() is None:
+        if self.process is None:
+            return []
+        if self.process.poll() is None:
+            if self.deadline is not None and self.clock() >= self.deadline and not self.abandoned:
+                self.abandoned = True
+                logging.warning('network operation timed out; waiting for the AT interface to finish')
+                return [self.request.response(error=3)]
             return []
         out, err = self.process.communicate()
         request, self.request = self.request, None
         returncode, self.process = self.process.returncode, None
+        self.deadline = None
         abandoned, self.abandoned = self.abandoned, False
         if abandoned:
             if returncode:
@@ -322,6 +340,7 @@ class NetworkScan:
             self.process.communicate()
             self.process = self.request = None
             self.abandoned = False
+            self.deadline = None
 
 
 if __name__ == '__main__':
@@ -352,4 +371,4 @@ if __name__ == '__main__':
         at = USBAT(sys.argv[1])
         at.port = 5
         with at:
-            print(at.at(command, timeout=timeout), flush=True)
+            print(run_at_command(at, command, timeout), flush=True)
