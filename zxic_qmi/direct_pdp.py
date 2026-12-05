@@ -315,6 +315,9 @@ class DirectPDPActivator(IMSActivator):
 
     def prepare_family(self, contexts, family):
         """Add the second address family to an already owned dual-stack PDP."""
+        uncertain = self.pending_profiles() - self.created.keys()
+        if any(definition.cid in uncertain for definition, _ in contexts):
+            raise RuntimeError('active PDP has an unverified prior operation')
         if family not in (4, 6):
             return
         candidates = [(definition, context) for definition, context in contexts

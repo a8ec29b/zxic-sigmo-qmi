@@ -248,6 +248,9 @@ class DirectPDPTest(unittest.TestCase):
                 self.assertEqual(restarted.pending_profiles(), {3})
                 with self.assertRaisesRegex(RuntimeError, 'ownership already recorded'):
                     restarted.acquire_data('cmhk', family=4)
+                with self.assertRaisesRegex(RuntimeError, 'unverified prior operation'):
+                    restarted.prepare_family(contexts, None)
+                activator.prepare_family(contexts, 4)
                 activator.release(3, 'wan3', contexts[0][1].local)
                 self.assertEqual(restarted.pending_profiles(), set())
 
